@@ -34,3 +34,6 @@ After step 1 and both git clones:
 - Dorkenwald et al. (2024), Nature: FlyWire connectome
 - Panerati et al. (2021), IROS: gym-pybullet-drones
 - AI use: Claude (Anthropic) assisted with coding/engineering & some parts of planning
+
+## Progress
+- [Week 1: setup and speed test](docs/week1.md)
