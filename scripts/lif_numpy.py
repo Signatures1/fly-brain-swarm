@@ -1,7 +1,7 @@
 """
 Fast NumPy version of the Shiu et al. fly-brain LIF model (Week 1).
 Brian2 is too slow when paused every control step (1/48 s), so this runs the
-same equations & constants as model.py, and can run one brain per drone at once.
+same equations & constants as model.py, & can run one brain per drone at once.
 """
 
 from pathlib import Path
@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-#same numbers as model.py default_params (mV and ms)
+#same numbers as model.py default_params (mV & ms)
 PARAMS = {
     "v_0": -52.0,       #resting voltage (where v drifts back to)
     "v_rst": -52.0,     #voltage right after a spike
