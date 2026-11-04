@@ -226,3 +226,4 @@ wandb/
 *.pt
 *.ckpt
 .vscode/
+data/
