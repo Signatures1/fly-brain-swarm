@@ -225,3 +225,4 @@ runs/
 wandb/
 *.pt
 *.ckpt
+.vscode/
