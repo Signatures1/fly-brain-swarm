@@ -28,13 +28,28 @@ SEEDS_SUGAR = [
 ]
 
 def load_connectome():
-    """Load the full fly-brain neuron table & connection table"""
+    """Load the full fly-brain neuron table & connection table.
+
+    Returns:
+        df_comp: neuron table (index = FlyWire ID, row order = neuron index)
+        df_con: connection table (pre index, post index, weight, ...)
+    """
     df_comp = pd.read_csv(PATH_COMP, index_col=0)   #neuron table (indexed by FlyWire ID)
     df_con = pd.read_parquet(PATH_CON)              #connection table (pre index, post index, weight)
     return df_comp, df_con
 
 def select_neurons(df_con, seed_idx, size, batch_frac=0.25):
-    """Start from the seeds & keep adding the neurons they talk to the most, until we have "size" neurons"""
+    """Start from the seeds & keep adding the neurons they talk to the most, until we have "size" neurons.
+
+    Args:
+        df_con: full connection table (from load_connectome)
+        seed_idx: big-brain indices of the input (seed) neurons
+        size: how many neurons to keep in total
+        batch_frac: how many to add per round, as a fraction of the current group (0.25 = 25%)
+
+    Returns:
+        sorted big-brain indices of every kept neuron
+    """
     pre = df_con["Presynaptic_Index"].to_numpy()                        #"from" neuron of every connection
     post = df_con["Postsynaptic_Index"].to_numpy()                      #"to" neuron of every connection
     w = np.abs(df_con["Excitatory x Connectivity"].to_numpy()).astype(float)  #how strong each connection is (abs so negative also count)
@@ -56,7 +71,19 @@ def select_neurons(df_con, seed_idx, size, batch_frac=0.25):
     return np.flatnonzero(selected)                                     #give back the index of every neuron we kept
 
 def build(size, seeds=SEEDS_SUGAR, df_comp=None, df_con=None, out_root=OUT_ROOT):
-    """Make a small brain with "size" neurons & save it in the same format as the original"""
+    """Make a small brain with "size" neurons & save it in the same format as the original.
+
+    Args:
+        size: how many neurons to keep
+        seeds: FlyWire IDs of the input neurons (default: sugar placeholder)
+        df_comp, df_con: full brain tables (loaded here if not given)
+        out_root: parent folder for the output (default: data/subcircuits)
+
+    Returns:
+        out: folder the subcircuit was saved to (e.g. data/subcircuits/n1000)
+        n: number of neurons kept
+        m: number of connections kept
+    """
     if df_comp is None or df_con is None:
         df_comp, df_con = load_connectome()                              #only load the big brain if it wasn't given
 
