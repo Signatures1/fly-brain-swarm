@@ -6,6 +6,9 @@ COMP 4900I project: a fixed fruit-fly brain model (Shiu et al.) controls a small
 ### 1. Environment
     conda create -n flyswarm python=3.12 -y
     conda activate flyswarm
+    conda env config vars set KMP_DUPLICATE_LIB_OK=TRUE
+    conda deactivate
+    conda activate flyswarm
     conda install -c conda-forge pybullet -y
     pip install --upgrade pip
 
