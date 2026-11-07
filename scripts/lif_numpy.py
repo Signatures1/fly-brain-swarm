@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 import scipy.sparse as sp
 
-#same numbers as model.py default_params (mV & ms)
+#same nums as model.py default_params (mV & ms)
 PARAMS = {
     "v_0": -52.0,       #resting voltage (where v drifts back to)
     "v_rst": -52.0,     #voltage right after a spike
@@ -52,7 +52,7 @@ class FlyBrainLIF:
         self.W = sp.csr_matrix((w, (pre, post)), shape=(self.n, self.n))        #W[a, b] = how hard neuron a kicks neuron b
 
         self.D = int(round(params["t_dly"] / dt))                               #delay in time steps (1.8 / 0.1 = 18)
-        self.rng = np.random.default_rng(seed)                                  #random numbers for Poisson inputs
+        self.rng = np.random.default_rng(seed)                                  #random nums for Poisson inputs
         self.inputs = np.array([], dtype=int)                                   #input neurons
         self.reset()                                                           #start at rest
 

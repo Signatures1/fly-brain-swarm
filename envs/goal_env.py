@@ -45,8 +45,8 @@ class GoalEnv:
         """Create the simulator and one PID controller per drone.
 
         Args:
-            n_drones: number of drones 
-            n_goals: number of goals per episode
+            n_drones: num of drones 
+            n_goals: num of goals per episode
             episode_s: episode length in seconds 
             gui: True = open PyBullet window; False = don't open PyBullet window
             seed: random seed 
@@ -222,7 +222,7 @@ class GoalEnv:
         """
         dirs = self._ray_dirs()                             #directions of all rays for all drones
         goals_left = self.goals[~self.collected, :2]        #locations of goals not collected (collected vanish)
-        obs = np.zeros((self.N, OBS_DIM))                   #empty table: one row of 18 numbers per drone
+        obs = np.zeros((self.N, OBS_DIM))                   #empty table: one row of 18 nums per drone
 
         for j in range(self.N):                                               #build current drone observation
             o = self.state[j, :2]                                             #where the rays spawn (drones current location)
@@ -250,7 +250,7 @@ class GoalEnv:
         """Check goals and crashes after a step, and get team reward.
 
         Returns:
-            reward: one number for the team
+            reward: one num for the team
             done: True if all goals collected, a crash happened, or time is up
             info: extra details (goals collected, which drone got them, crash)
         """

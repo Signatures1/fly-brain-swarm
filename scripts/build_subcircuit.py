@@ -81,8 +81,8 @@ def build(size, seeds=SEEDS_SUGAR, df_comp=None, df_con=None, out_root=OUT_ROOT)
 
     Returns:
         out: folder the subcircuit was saved to (e.g. data/subcircuits/n1000)
-        n: number of neurons kept
-        m: number of connections kept
+        n: num of neurons kept
+        m: num of connections kept
     """
     if df_comp is None or df_con is None:
         df_comp, df_con = load_connectome()                              #only load the big brain if it wasn't given
@@ -92,15 +92,15 @@ def build(size, seeds=SEEDS_SUGAR, df_comp=None, df_con=None, out_root=OUT_ROOT)
     keep = select_neurons(df_con, seed_idx, size)                        #pick the neurons to keep
 
     old2new = np.full(len(df_comp), -1)                                  #translation table, -1 = not kept
-    old2new[keep] = np.arange(len(keep))                                 #kept neurons get new numbers 0..N-1
+    old2new[keep] = np.arange(len(keep))                                 #kept neurons get new nums 0..N-1
 
-    pre_new = old2new[df_con["Presynaptic_Index"].to_numpy()]            #new "from" number for every connection
-    post_new = old2new[df_con["Postsynaptic_Index"].to_numpy()]          #new "to" number for every connection
+    pre_new = old2new[df_con["Presynaptic_Index"].to_numpy()]            #new "from" num for every connection
+    post_new = old2new[df_con["Postsynaptic_Index"].to_numpy()]          #new "to" num for every connection
     both_kept = (pre_new >= 0) & (post_new >= 0)                         #only connections inside the small brain
 
     sub_comp = df_comp.iloc[keep]                                        #small neuron table
     sub_con = df_con[both_kept].copy()                                   #small connection table
-    sub_con["Presynaptic_Index"] = pre_new[both_kept]                    #swap in the new numbers
+    sub_con["Presynaptic_Index"] = pre_new[both_kept]                    #swap in the new nums
     sub_con["Postsynaptic_Index"] = post_new[both_kept]
 
     out = out_root / f"n{len(keep)}"                                     #output folder (ex: data/subcircuits/n1000)

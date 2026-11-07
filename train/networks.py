@@ -80,6 +80,6 @@ if __name__ == "__main__":
     action = d.sample()                                                      #random action from the distribution
     print("action shape:", action.shape)                                     #expect (2, 4)
     print("log prob shape:", d.log_prob(action).sum(-1).shape)               #expect (2,), one per drone
-    print("team value:", critic(obs).item())                                 #one number
+    print("team value:", critic(obs).item())                                 #one num
     print("actor params:", sum(p.numel() for p in actor.parameters()))
     print("critic params:", sum(p.numel() for p in critic.parameters()))
