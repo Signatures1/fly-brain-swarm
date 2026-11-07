@@ -97,7 +97,7 @@ def compute_gae(data, last_val, gamma=0.99, lam=0.95):
     ret = adv + val         #what the value SHOULD have been (critics target)
     return adv, ret
 
-def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, clip=0.2, vf_coef=0.5, ent_coef=0.01, max_grad=0.5):
+def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, clip=0.2, vf_coef=0.5, ent_coef=0.0, max_grad=0.5, target_kl=0.02):
     """Nudge the actor toward better-than-expected actions and the critic toward real returns.
 
     Args:
@@ -110,16 +110,18 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
         minibatch: steps per gradient update
         clip: max change in action probability per batch (0.2 = +-20%)
         vf_coef: weight of the critics loss
-        ent_coef: weight of the "stay random" bonus
+        ent_coef: weight of the "stay random" bonus (0 = off; 0.01 made the noise grow instead of shrink)
         max_grad: cap on gradient size (stability)
+        target_kl: stop this batchs updates early if the actor moves more than ~this much (stability)
     
     Return:
-        dict with the last policy loss, value loss, and entropy (for logging)
+        dict with the last policy loss, value loss, entropy, and kl (for logging)
     """
     adv = (adv - adv.mean()) / (adv.std() + 1e-8)                   #normalize: mean 0, spread 1
     params = list(actor.parameters()) + list(critic.parameters())   #every learnable weight in both networks
     n = len(adv)                                                    #num of collected stpes in this batch (ex: 2048)
 
+    stop = False                                                    #set True when the actor has moved far enough this batch
     for _ in range(epochs):
         order = torch.randperm(n)                                   #shuffle steps each pass
         for start in range(0, n, minibatch):
@@ -139,14 +141,22 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
             entropy = d.entropy().sum(-1).mean()                    #how random the actor still is
 
             loss = policy_loss + vf_coef * value_loss - ent_coef * entropy      #one combined loss
+
+            kl = (data["logp"][b] - logp).mean().item()             #how far the actor moved from the one that collected this data
+            if kl > 1.5 * target_kl:                                #moved too far already -> stop updating on this batch
+                stop = True
+                break
+
             opt.zero_grad()                                         #clear old gradients
             loss.backward()                                         #work out how to change every weight
             nn.utils.clip_grad_norm_(params, max_grad)              #cap the size of the change
             opt.step()                                              #apply the change
+        if stop:
+            break                                                   #skip the remaining epochs too
 
-    return {"policy_loss": policy_loss.item(), "value_loss": value_loss.item(), "entropy": entropy.item()}
+    return {"policy_loss": policy_loss.item(), "value_loss": value_loss.item(), "entropy": entropy.item(), "kl": kl}
 
-def train(drones=1, goals=1, seconds=5, iters=50, steps=2048, lr=3e-4, seed=0, run="test", save_every=10):
+def train(drones=1, goals=1, seconds=5, iters=50, steps=4096, lr=1e-4, seed=0, run="test", save_every=10):
     """Train MAPPO: repeat collect -> score -> update, with logging & checkpoints.
 
     Args:
@@ -174,6 +184,10 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=2048, lr=3e-4, seed=0, r
     start = time.time()                                     #timer for the whole run
 
     for it in range(1, iters + 1):                          #one iteration = collect -> score -> update -> log
+        frac = 1.0 - (it - 1) / iters                       #1.0 at the start -> ~0 at the end
+        for g in opt.param_groups:
+            g["lr"] = lr * frac                             #shrink the update size as training goes on (stops late drops)
+
         #1. collect: fly with the current actor and record everything
         data, obs, stats = collect(env, actor, critic, obs, steps)          #observation is kept so the next round continues mid-episode
         for k in recent:
@@ -200,8 +214,9 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=2048, lr=3e-4, seed=0, r
             print(f"iter {it:4d} | return {avg_ret:7.2f} | goals {avg_goals:.2f} | success {success:4.0%} "
                   f"| crash {crash:4.0%} | {time.time() - start:5.0f} s")    #one progress line in the terminal
         for k, v in losses.items():
-            writer.add_scalar(f"loss/{k}", v, it)                            #policy loss, value loss, entropy curves
-        writer.add_scalar("loss/action_std", actor.log_std.exp().mean().item(), it)   #exploration level (slowly drops as it learns)
+            writer.add_scalar(f"loss/{k}", v, it)                                       #policy loss, value loss, entropy curves
+        writer.add_scalar("loss/action_std", actor.log_std.exp().mean().item(), it)     #exploration level (slowly drops as it learns)
+        writer.add_scalar("loss/lr", opt.param_groups[0]["lr"], it)                     #current learning rate (shrinks over training)
 
         #5. checkpoint: save the networks so progress isn't lost
         if it % save_every == 0 or it == iters:                              #every save_every rounds, and always at end
@@ -254,8 +269,8 @@ if __name__ == "__main__":
     parser.add_argument("--goals", type=int, default=1)
     parser.add_argument("--seconds", type=float, default=5)                  #episode length (short for early tests)
     parser.add_argument("--iters", type=int, default=50)                     #collect/update rounds
-    parser.add_argument("--steps", type=int, default=2048)                   #steps collected per round
-    parser.add_argument("--lr", type=float, default=3e-4)                    #learning rate
+    parser.add_argument("--steps", type=int, default=4096)                   #steps collected per round (bigger = steadier updates)
+    parser.add_argument("--lr", type=float, default=1e-4)                    #learning rate (smaller = more stable)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--run", type=str, default="test")                   #results/mappo/<run>/
     parser.add_argument("--save_every", type=int, default=10)                #checkpoint frequency
