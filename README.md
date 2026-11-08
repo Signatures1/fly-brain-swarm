@@ -40,3 +40,4 @@ After step 1 and both git clones:
 
 ## Progress
 - [Week 1: setup and speed test](docs/week1.md)
+- [Week 2: environment + baselines](docs/week2.md)
