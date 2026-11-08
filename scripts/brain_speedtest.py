@@ -3,8 +3,9 @@ Week 1 speed test: how big can the fly-brain subcircuit be?
 Runs the brain like the drone loop will (2 brains, paused every control step)
 & estimates the time for one 20 s training episode. Target: under ~60 s.
 """
-import sys                                              
-import time                                             
+import sys                                   
+import time 
+import argparse                                     
 from pathlib import Path                                
 import numpy as np                                      
 
@@ -52,8 +53,12 @@ if __name__ == "__main__":
     - 2000 & 5000 to see where it crosses the 60 s budget
     - 10000 skipped: time grows with size => over budget anyway
     """
-    df_comp, df_con = load_connectome()                                    #load the big brain once
-    for size in [1000, 2000, 5000]:                                        #sizes to test
-        folder, n, m = build(size, SEEDS_SUGAR, df_comp, df_con)           #make this size's subcircuit
+    parser = argparse.ArgumentParser(description="time the numpy brain at different subcircuit sizes")
+    parser.add_argument("--sizes", type=int, nargs="+", default=[1000, 2000, 5000])  #subcircuit sizes to test
+    args = parser.parse_args()
+
+    df_comp, df_con = load_connectome("630")                               #630 data: SEEDS_SUGAR ids are from this version
+    for size in args.sizes:                                                #sizes to test
+        folder, n, m = build(size, SEEDS_SUGAR, df_comp, df_con)           #make this sizes subcircuit
         setup, per_s, episode = time_numpy(folder, SEEDS_SUGAR)            #time it like the drone loop
         print(f"{n} neurons, {m} connections: episode ~{episode:.1f} s", "OK" if episode < 60 else "too slow")
