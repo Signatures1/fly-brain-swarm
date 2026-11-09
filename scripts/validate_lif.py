@@ -1,7 +1,7 @@
 """
 Week 3 step 3: does lif_numpy match the original Brian2 model, & how fast is it?
-Runs io_n2000 for 5 s with all inputs at 150 Hz in Brian2 & numpy (dt 0.1 / 0.2 ms),
-then compares the firing rate of every neuron & of the output DNs.
+Runs io_n2000 for 5 s with all inputs at 150 Hz in Brian2, lif_numpy (dt 0.2 ms) & the rate brain (dt 1 ms),
+then compares the firing rate of every non-input neuron & of the output DNs.
 """
 import json
 import sys
@@ -68,7 +68,7 @@ def rates_numpy(inputs, dt):
 
     return counts[0] / RUN_S, wall                      #spikes -> Hz
 
-def rates_rate(input, dt=1.0):
+def rates_rate(inputs, dt=1.0):
     """Run the rate brain & return the firing rate of every neuron.
 
     Args:
@@ -96,16 +96,19 @@ if __name__ == "__main__":
     outputs = io["outputs"]["left"] + io["outputs"]["right"]            #16 left + 16 right DNs
     ids = pd.read_csv(FOLDER / "completeness.csv", index_col=0).index   #FlyWire IDs in subcircuit order
     out_idx = np.array([list(ids).index(o) for o in outputs])           #output DNs as subcircuit indices
+    in_idx = np.array([list(ids).index(i) for i in inputs])             #input neurons as subcircuit indices
+    other = np.ones(len(ids), dtype=bool)
+    other[in_idx] = False                                               #True = not an input (inputs are fixed at 150 Hz, would inflate r)
 
     runs = {"brian2": rates_brian2(inputs),                             #original model (reference)
             "numpy dt0.2": rates_numpy(inputs, 0.2),                    #our brain, 2x bigger step (~2x faster)
-            "rate dt1": rates_rate(inputs, 1.0)}                        #rate brain (no spikes, 10x bigger step)                    
+            "rate dt1": rates_rate(inputs, 1.0)}                        #rate brain (no spikes, dt 1 ms = 5x bigger than dt 0.2)
     ref = runs["brian2"][0]                                             #brian2 rates, everything gets compared to this
 
-    #r = correlation: 1 = same pattern of rates as brian2, 0 = no relation
+    #r = correlation (inputs left out): 1 = same pattern of rates as brian2, 0 = no relation
     print(f"{'run':>12} {'mean Hz':>8} {'active':>7} {'DN mean Hz':>11} {'r vs brian2':>12} {'DN r':>6} {'s per brain-s':>14}")
     for name, (r, wall) in runs.items():
-        corr = np.corrcoef(r, ref)[0, 1]                                #how similar every neurons rate is to brian2
+        corr = np.corrcoef(r[other], ref[other])[0, 1]                  #how similar every non-input neurons rate is to brian2
         dn_corr = np.corrcoef(r[out_idx], ref[out_idx])[0, 1]           #same, only the output DNs
-        print(f"{name:>12} {r.mean():>8.2f} {(r > 0).sum():>7} {r[out_idx].mean():>11.1f} "
-              f"{corr:>12.3f} {dn_corr:>6.3f} {wall / RUN_S:>14.2f}")  #mean rate, active neurons, DN rate, match, speed
+        print(f"{name:>12} {r[other].mean():>8.2f} {(r[other] > 0).sum():>7} {r[out_idx].mean():>11.1f} "
+              f"{corr:>12.3f} {dn_corr:>6.3f} {wall / RUN_S:>14.2f}")   #mean rate, active neurons, DN rate, match, speed

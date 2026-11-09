@@ -1,6 +1,7 @@
 """
-MAPPO training for the goal-collection environment (Week 2, baseline B1).
-Shared actor (parameter sharing) + centralized critic (CTDE).
+MAPPO training for the goal-collection environment (Week 2, updated Week 3, baseline B1).
+Shared actor (parameter sharing) + centralized critic on the global state (CTDE).
+One step = one decision (the env holds each action for decision_steps control steps).
 Loop: collect experience -> compute advantages -> PPO update -> repeat.
 """
 import numpy as np
@@ -12,7 +13,7 @@ from pathlib import Path
 
 from torch.utils.tensorboard import SummaryWriter
 
-from envs.goal_env import GoalEnv
+from envs.goal_env import GoalEnv, DECISION_STEPS
 from train.networks import Actor, Critic
 
 def collect(env, actor, critic, obs, n_steps):
@@ -22,33 +23,35 @@ def collect(env, actor, critic, obs, n_steps):
         env: the Goal enviroment
         actor: shared policy network
         critic: centralized value network
-        obs: current observation of every drone, shape (n_drones, 18)
-        n_steps: how many control steps to collect
+        obs: current observation of every drone, shape (n_drones, obs_dim)
+        n_steps: how many decisions to collect
 
     Returns:
-        data: dict of tensors, one entry per step:
-              obs (n_steps, n_drones, 18), act (n_steps, n_drones, 4), logp (n_steps, n_drones),
-              val (n_steps,), rew (n_steps,), done (n_steps,)
+        data: dict of tensors, one entry per decision:
+              obs (n_steps, n_drones, obs_dim), state (n_steps, state_dim), act (n_steps, n_drones, act_dim),
+              logp (n_steps, n_drones), val (n_steps,), rew (n_steps,), done (n_steps,)
         obs: observation to continue from next time
         stats: dict with lists of finished episodes returns, goals, and crashes
     """
-    buf = {"obs": [], "act": [], "logp": [], "val": [], "rew": [], "done": []}  #one list per item, filled each step
+    buf = {"obs": [], "state": [], "act": [], "logp": [], "val": [], "rew": [], "done": []}  #one list per item, filled each step
     stats = {"returns": [], "goals": [], "crashes": []}                         #results of each FINISHED episode
     ep_return = 0.0                                                             #current running team reward
 
     for _ in range(n_steps):
         o = torch.as_tensor(obs, dtype=torch.float32)       #numpy -> torch
+        s = torch.as_tensor(env.global_state(), dtype=torch.float32)    #global state for the critic (training only)
 
         with torch.no_grad():                               #running and saving, no learning
             d = actor.dist(o)                               #each drones action distribution (average + randomness)
             act = d.sample()                                #pick an action: random sample from it = exploration
             logp = d.log_prob(act).sum(-1)                  #likelyhood of action (per drone) (PPO)
-            val = critic(o)                                 #critics prediction of future team reward
+            val = critic(s)                                 #critics prediction of future team reward
 
         next_obs, rew, done, info = env.step(act.numpy())   #enviroment clips actions between: -1,...,1
 
         #save for later learning
         buf["obs"].append(o)
+        buf["state"].append(s)
         buf["act"].append(act)
         buf["logp"].append(logp)
         buf["val"].append(val)
@@ -64,7 +67,7 @@ def collect(env, actor, critic, obs, n_steps):
             next_obs = env.reset()
         obs = next_obs
 
-    data = {k: torch.stack(buf[k]) for k in ["obs", "act", "logp", "val"]}  #list of tensors -> one tensor
+    data = {k: torch.stack(buf[k]) for k in ["obs", "state", "act", "logp", "val"]}  #list of tensors -> one tensor
     data["rew"] = torch.tensor(buf["rew"], dtype=torch.float32)             #rewards are plain num -> one tensor
     data["done"] = torch.tensor(buf["done"], dtype=torch.float32)           #1.0 = episode ended at this step
     return data, obs, stats
@@ -74,8 +77,8 @@ def compute_gae(data, last_val, gamma=0.99, lam=0.95):
 
     Args:
         data: dict from collect() (useses rew, val, done)
-        last_val: critics value of observation AFTER the last collected step
-        gamma: how much feature rewards count (0.99 = slightly less than now)
+        last_val: critics value of the global state AFTER the last collected step
+        gamma: how much future rewards count (0.99 = slightly less than now); per decision -> ~10 s horizon at ~9.6 decisions/s (was ~2 s at 48 Hz), re-check on 1d1g
         lam: how far ahead to blend the scores (0.95 = smooth, looks many steps ahead)
     
     Returns:
@@ -103,7 +106,7 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
     Args:
         actor, critic: the networks being trained
         opt: optimizer for both networks (Adam)
-        data: dict from collect() (uses obs, act, logp)
+        data: dict from collect() (uses obs, state, act, logp)
         adv: advantage per step from compute_gae(), shape (n_steps,)
         ret: target value per step from compute_gae(), shape (n_steps,)
         epochs: passes over the batch
@@ -119,14 +122,14 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
     """
     adv = (adv - adv.mean()) / (adv.std() + 1e-8)                   #normalize: mean 0, spread 1
     params = list(actor.parameters()) + list(critic.parameters())   #every learnable weight in both networks
-    n = len(adv)                                                    #num of collected stpes in this batch (ex: 2048)
+    n = len(adv)                                                    #num of collected decisions in this batch (ex: 1024)
 
     stop = False                                                    #set True when the actor has moved far enough this batch
     for _ in range(epochs):
         order = torch.randperm(n)                                   #shuffle steps each pass
         for start in range(0, n, minibatch):
             b = order[start:start + minibatch]                      #indices of this chunk
-            obs = data["obs"][b]                                    #(chunk, n_drones, 18)
+            obs = data["obs"][b]                                    #(chunk, n_drones, obs_dim)
 
             d = actor.dist(obs)                                     #actors current opinion
             logp = d.log_prob(data["act"][b]).sum(-1)               #new likelihood for old actions; per drone
@@ -137,7 +140,7 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
             clipped = torch.clamp(ratio, 1 - clip, 1 + clip) * a    #same push (capped at +-20% change)
             policy_loss = -torch.min(unclipped, clipped).mean()     #PPO: take the more careful of the two
 
-            value_loss = ((critic(obs) - ret[b]) ** 2).mean()       #critic (predict the real returns)
+            value_loss = ((critic(data["state"][b]) - ret[b]) ** 2).mean()  #critic (predict the real returns from the global state)
             entropy = d.entropy().sum(-1).mean()                    #how random the actor still is
 
             loss = policy_loss + vf_coef * value_loss - ent_coef * entropy      #one combined loss
@@ -156,17 +159,18 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
 
     return {"policy_loss": policy_loss.item(), "value_loss": value_loss.item(), "entropy": entropy.item(), "kl": kl}
 
-def train(drones=1, goals=1, seconds=5, iters=50, steps=4096, lr=1e-4, seed=0, run="test", save_every=10):
+def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, run="test", save_every=10, decision_steps=DECISION_STEPS):
     """Train MAPPO: repeat collect -> score -> update, with logging & checkpoints.
 
     Args:
         drones, goals, seconds: enviroment setup (start small)
         iters: how many collect/update rounds
-        steps: control steps collected per round
+        steps: decisions collected per round (1024 decisions = 5120 control steps)
         lr: learning rate (how big each update step is)
         seed: random seed (same seed = same run)
         run: name of THIS run (folder under results/mappo/)
         save_every: checkpoint every THIS many rounds
+        decision_steps: control steps each action is held for (5 = ~9.6 decisions per s)
     """
     np.random.seed(seed)
     torch.manual_seed(seed)                     #same seed -> same network start + same sampling
@@ -175,8 +179,8 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=4096, lr=1e-4, seed=0, r
     out.mkdir(parents=True, exist_ok=True)      #create it if doesnt exist; fine if it exists
     writer = SummaryWriter(out)                 #TensorBoard logger: writes learning curves into that folder
 
-    env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed)         #the enviroment the drones train in
-    actor, critic = Actor(), Critic(n_drones=drones)                                    #fresh (untrained) pilot + judge
+    env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps)  #the enviroment the drones train in
+    actor, critic = Actor(env.obs_dim, env.act_dim), Critic(env.state_dim)              #fresh (untrained) pilot + judge
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=lr) #Adam: tool that applies weight changes; lr = step size
 
     obs = env.reset()                                       #start the first episode
@@ -195,7 +199,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=4096, lr=1e-4, seed=0, r
 
         #2. score: which actions were better/worse than expected
         with torch.no_grad():                                               #predicting, not learning
-            last_val = critic(torch.as_tensor(obs, dtype=torch.float32))    #value of where collecting stopped (for last steps score)
+            last_val = critic(torch.as_tensor(env.global_state(), dtype=torch.float32))    #value of where collecting stopped (for last steps score)
         adv, ret = compute_gae(data, last_val)                              #advantages (actor) + target values (critic)
 
         #3. update: nudge actor + critic using this batch
@@ -224,7 +228,9 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=4096, lr=1e-4, seed=0, r
                         "critic": critic.state_dict(),                       #critic weights (resume training)
                         "opt": opt.state_dict(),                             #optimizer memory (resume training)
                         "iter": it,                                          #which round it is
-                        "config": {"drones": drones, "goals": goals, "seconds": seconds, "seed": seed}},  #setup used
+                        "config": {"drones": drones, "goals": goals, "seconds": seconds, "seed": seed,     #setup used
+                                   "obs_dim": env.obs_dim, "act_dim": env.act_dim,                        #network sizes (evaluate.py rebuilds the actor)
+                                   "state_dim": env.state_dim, "decision_steps": decision_steps}},
                        out / f"ckpt_{it:04d}.pt")                            #(ex: ckpt_0050.pt) (4 digits so files sort in order)
 
     writer.close()                                                           #finish writing the TensorBoard log
@@ -237,9 +243,9 @@ def self_test():
     Run with: python -m train.mappo --self_test
     """
 
-    #small test: collect 512 steps with an untrained actor (1 drone, 1 goal, 5 s episodes), then score them
+    #small test: collect 512 decisions with an untrained actor (1 drone, 1 goal, 5 s episodes), then score them
     env = GoalEnv(n_drones=1, n_goals=1, episode_s=5)
-    actor, critic = Actor(), Critic(n_drones=1)
+    actor, critic = Actor(env.obs_dim, env.act_dim), Critic(env.state_dim)
     obs = env.reset()
 
     #part 2: collect
@@ -250,7 +256,7 @@ def self_test():
 
     #part 3: score
     with torch.no_grad():
-        last_val = critic(torch.as_tensor(obs, dtype=torch.float32))        #value of where collecting stopped
+        last_val = critic(torch.as_tensor(env.global_state(), dtype=torch.float32))    #value of where collecting stopped
     adv, ret = compute_gae(data, last_val)
     print("adv shape:", tuple(adv.shape), "| ret shape:", tuple(ret.shape))
     print(f"adv mean {adv.mean():.2f}, std {adv.std():.2f} | biggest {adv.max():.2f}, smallest {adv.min():.2f}")
@@ -269,11 +275,12 @@ if __name__ == "__main__":
     parser.add_argument("--goals", type=int, default=1)
     parser.add_argument("--seconds", type=float, default=5)                  #episode length (short for early tests)
     parser.add_argument("--iters", type=int, default=50)                     #collect/update rounds
-    parser.add_argument("--steps", type=int, default=4096)                   #steps collected per round (bigger = steadier updates)
+    parser.add_argument("--steps", type=int, default=1024)                   #decisions collected per round (bigger = steadier updates)
     parser.add_argument("--lr", type=float, default=1e-4)                    #learning rate (smaller = more stable)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--run", type=str, default="test")                   #results/mappo/<run>/
     parser.add_argument("--save_every", type=int, default=10)                #checkpoint frequency
+    parser.add_argument("--decision_steps", type=int, default=DECISION_STEPS)    #control steps per decision (5 = ~9.6 Hz)
     args = parser.parse_args()
 
     if args.self_test:

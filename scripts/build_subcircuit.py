@@ -79,7 +79,7 @@ def select_neurons(df_con, seed_idx, size, batch_frac=0.25, keep_idx=None):
     pre = df_con["Presynaptic_Index"].to_numpy()                        #"from" neuron of every connection
     post = df_con["Postsynaptic_Index"].to_numpy()                      #"to" neuron of every connection
     w = np.abs(df_con["Excitatory x Connectivity"].to_numpy()).astype(float)  #how strong each connection is (abs so negative also count)
-    n_total = int(max(pre.max(), post.max())) + 1                       #total neurons in whole brain (~139k)
+    n_total = int(max(pre.max(), post.max())) + 1                       #total neurons in whole brain (~139k in 783, ~127k in 630)
 
     selected = np.zeros(n_total, dtype=bool)                            #one True/False per neuron, True = in small brain
     selected[seed_idx] = True                                           #seeds are in from start
@@ -107,7 +107,7 @@ def build(size, seeds=None, df_comp=None, df_con=None, out_root=OUT_ROOT, keep_i
         seeds: FlyWire IDs of input neurons (None = use configs/neurons.json)
         df_comp, df_con: full brain tables (loaded here if not given)
         out_root: parent folder for output (default: data/subcircuits)
-        keep_ids: FlyWire IDs that must always be kept (set automatically from configs/neurons.json)
+        keep_ids: FlyWire IDs that must always be kept (set from configs/neurons.json when seeds is None)
 
     Returns:
         out: folder the subcircuit was saved to (e.g. data/subcircuits/io_n2000)

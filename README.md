@@ -1,5 +1,5 @@
 # fly-brain-swarm
-COMP 4900I project: a fixed fruit-fly brain model (Shiu et al.) controls a small drone swarm through a learned encoder/decoder and learned communication, trained with MAPPO (CTDE).
+COMP 4900I project: a fixed fruit-fly brain model (Shiu et al.) controls a small drone swarm. Each drone: learned encoder -> fixed brain -> fixed decoder (calibrated once), trained with MAPPO (CTDE). Drones share learned messages (4 values from the encoder; receivers get the average of arrived messages + how many arrived, with random message drops). The full communication + message-drop study is done first with the MAPPO + MLP baseline, then the brain is swapped in.
 
 ## Setup
 
@@ -18,25 +18,29 @@ COMP 4900I project: a fixed fruit-fly brain model (Shiu et al.) controls a small
     pip install numpy scipy gymnasium transforms3d matplotlib stable-baselines3 tensorboard pillow
     # test: python external/gym-pybullet-drones/gym_pybullet_drones/examples/pid.py
 
-### 3. Fly brain model (Shiu et al., Brian2)
+### 3. Fly brain model (Shiu et al., Brian2) + FlyWire annotations
     git clone --depth 1 https://github.com/philshiu/Drosophila_brain_model.git external/Drosophila_brain_model
+    git clone --depth 1 https://github.com/flyconnectome/flywire_annotations.git external/flywire_annotations
     pip install brian2 pandas pyarrow joblib
+    # build the 2000-neuron subcircuit (data/ is gitignored, rebuild on each PC):
+    # python scripts/build_subcircuit.py   -> 2000 neurons, 202337 connections, 16/16 inputs, 32/32 outputs
     # test: run the example notebook in external/Drosophila_brain_model
 
 ### 4. RL libraries
     pip install torch
 
 ### Quick install (alternative to the pip lines in steps 2–4)
-After step 1 and both git clones:
+After step 1 and all 3 git clones:
 
     pip install -e external/gym-pybullet-drones --no-deps
     pip install -r requirements.txt
 
 ## Credits
+- Schlegel et al. (2024), Nature: FlyWire cell type annotations
 - Shiu et al. (2024), Nature: Drosophila brain model
 - Dorkenwald et al. (2024), Nature: FlyWire connectome
 - Panerati et al. (2021), IROS: gym-pybullet-drones
-- AI use: Claude (Anthropic) assisted with coding/engineering & some parts of planning
+- AI use: Claude (Anthropic) used for code walkthroughs (explaining & suggesting code part by part) and reviewing code/results. And it helped me with feedback for my planning. 
 
 ## Progress
 - [Week 1: setup and speed test](docs/week1.md)

@@ -17,20 +17,19 @@ FOLDER = ROOT / "data" / "subcircuits" / "io_n2000"     #subcircuit from build_s
 RATE_HZ = 150.0                                         #input rate (same default as Shiu et al.)
 RUN_MS = 1000.0                                         #1 s of brain time per case
 
-def dn_rates(brain, rates, out_idx):
-    """Run the brain for 1 s & return the firing rate of each output DN.
+def all_rates(brain, rates):
+    """Run the brain once for 1 s & return the firing rate of every neuron.
 
     Args:
         brain: FlyBrainLIF with inputs already set
         rates: input rate for every input neuron, shape (n_inputs,)
-        out_idx: subcircuit indices of the output DNs
 
     Returns:
-        firing rate (Hz) of each output DN, shape (n_outputs,)
+        firing rate (Hz) of every neuron, shape (n_neurons,)
     """
     brain.reset()                                       #fresh start for every case
     counts = brain.run(RUN_MS, rates[None, :])          #spike counts, shape (1 brain, n neurons)
-    return counts[0, out_idx] / (RUN_MS / 1000)         #spikes -> Hz
+    return counts[0] / (RUN_MS / 1000)                  #spikes -> Hz
 
 if __name__ == "__main__":
     with open(ROOT / "configs" / "neurons.json") as f:
@@ -52,7 +51,7 @@ if __name__ == "__main__":
         "right only": np.where(~is_left, RATE_HZ, 0.0),
     }
     for name, rates in cases.items():
-        l = dn_rates(brain, rates, out_left)
-        r = dn_rates(brain, rates, out_right)
+        hz = all_rates(brain, rates)                                    #one run per case
+        l, r = hz[out_left], hz[out_right]                              #left & right DNs from the same run
         print(f"{name:>10}: left DNs {l.mean():6.1f} Hz ({(l > 0).sum():>2}/16 active) | "
               f"right DNs {r.mean():6.1f} Hz ({(r > 0).sum():>2}/16 active)")

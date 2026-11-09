@@ -1,5 +1,7 @@
 # Week 1: Setup and speed test
 
+> Update (week 3): the speed budget is now set from the total training steps planned (not one 20 s episode); the "127k neurons" is the 630 data (the 783 data used from week 3 has ~139k); the placeholder inputs and the Brian2 check are handled in week 3.
+
 ## Goal
 Set up the simulator and brain model, then I checked whether a fly brain can run
 fast enough inside the drone control loop to train with RL.

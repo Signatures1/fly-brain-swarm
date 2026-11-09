@@ -21,13 +21,14 @@ Measure both the same way on the same layouts, before the fly brain is added in 
 | --------------------------- | ------------------------------------------------------------------------------------ |
 | Arena                       | 4 x 4 m (-2..2 m), flight height 1 m, random drone/goal positions every episode      |
 | Control                     | 48 Hz control, 240 Hz physics, 20 s episodes                                         |
-| Action (per drone)          | forward, sideways, up/down speed + turn rate in -1..1, tracked by PID                |
-| Observation (per drone, 18) | 7 goal rays + 7 obstacle rays (40 deg, 1.5 m), altitude, forward/side/vertical speed |
+| Action (per drone)          | forward, sideways, up/down speed + turn rate in -1..1, tracked by PID (week 3: up/down dropped, PID holds altitude, ~9.6 decisions/s) |
+| Observation (per drone, 18) | goal detector (7 rays: range + bearing) + 7-beam lidar (40 deg, 1.5 m), altitude, forward/side/vertical speed (week 3: altitude & vertical speed replaced by own x, y, heading -> 20) |
 | Reward (team)               | +10 per goal, -10 per crash (ends episode), -0.01 per step, small energy cost        |
 
 ## Results
 
 All numbers from `train/evaluate.py`: 100 episodes, 20 s, fixed unseen layouts (seed 1000).
+Week 2 results come from commit `c70ddd3` (18 obs, 4 actions, 48 Hz decisions). Week 3 changed the observation, action & decision rate, so these checkpoints only load with that commit.
 
 ### 1 drone, 1 goal
 
@@ -68,9 +69,10 @@ All numbers from `train/evaluate.py`: 100 episodes, 20 s, fixed unseen layouts (
 
 ## Decisions
 
-- Separate goal & obstacle rays: one dist alone can't identify a goal from a wall.
+- Separate goal detector & lidar: one dist alone can't identify a goal from a wall.
 - Rays use 2D geometry: the drones fly at fixed height.
 - Observations normalized to ~0..1: helps the network learn.
+- Critic input (global state) in week 2: all drones' observations joined (N x 18). From week 3: a separate global state (every drone's x, y, heading, velocity + every goal's x, y, collected + time left).
 - B2 nose scanning: the 40 deg view missed most goals, sweeping the nose left/right ~2x success.
 - Shared evaluation on unseen layouts (seed 1000): every controller is measured with same code on same layouts, -> fair comparison.
 - MAPPO instability fix:
@@ -87,12 +89,11 @@ All numbers from `train/evaluate.py`: 100 episodes, 20 s, fixed unseen layouts (
 - 2d3g late instability: after ~450 iters, crashes rose to 24-36%. This is likely drone-drone collisions, but not confirmed (crash type isn't logged yet). Future 2-drone runs will stop at ~500-600 iters.
 - One seed per setting so far: more seeds are needed for confidence intervals (protocol: 3-5).
 - Obstacles (cylinders) aren't in the environment yet.
-- No messages yet: B1 currently has no communication; (added with brain week 4).
+- No messages yet: B1 currently has no communication (messages are added to B1 in week 4, before the brain).
 
-## Next (week 3)
+## Next
 
-- Pick real input neurons (ray sensors) and output neurons (decoder), rebuild the ~2000-neuron subcircuit
-- Validate `lif_numpy.py` against Brian2 (similar firing rates on same input)
-- Fly-brain actor: encoder -> FlyBrainLIF -> decoder, trained with the same MAPPO code
-- Train curriculum stages 1-2 (hover, one goal) with short episodes; long runs overnight
-- Log the crash type (wall / floor / drone) in the environment
+The plan changed after the TA's proposal feedback (Nov 8), see the revised plan (`plan-after-proposal-feedback.md` in my course project notes):
+- Week 3: brain pipeline, no long training (validate the brain, rate model, decision rate + 3 actions, brain env, decoder calibration)
+- Week 4: communication + message drops with B1 (MAPPO + MLP)
+- Week 5: brain swapped in, ablations, seeds

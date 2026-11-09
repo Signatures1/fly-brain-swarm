@@ -18,6 +18,8 @@ import scipy.sparse as sp
 from lif_numpy import PARAMS            #same consts as spiking model
 
 class FlyBrainRate:
+    """Rate version of FlyBrainLIF (same interface: set_inputs, reset, run)."""
+
     def __init__(self, folder, n_brains=1, dt=1.0, params=PARAMS):
         """Load a subcircuit & set up n_brains copies.
 
@@ -32,7 +34,7 @@ class FlyBrainRate:
         con = pd.read_parquet(folder / "connectivity.parquet")              #connection table
         self.p, self.dt, self.B = params, dt, n_brains
         self.n = len(comp)                                      #num of neurons
-        self.flyid2i = {f: i for i, f in enumerate(comp.index)} #FlyWire ID 
+        self.flyid2i = {f: i for i, f in enumerate(comp.index)} #FlyWire ID -> subcircuit index
 
         w = con["Excitatory x Connectivity"].to_numpy() * params["w_syn"]   #weight in mV (negative = inhibitory)
         self.W = sp.csr_matrix(                                 #W[pre, post] = weight

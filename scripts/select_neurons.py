@@ -2,7 +2,7 @@
 Choose fly-brain input & output neurons (Week 3).
 Inputs: visual projection neurons (vision enters central brain), grouped by cell type & side.
 Outputs: descending neurons (brain -> body motor commands) most strongly reached from inputs.
-Saves choice to data/neurons.json for build_subcircuit.py and brain environment.
+Saves choice to configs/neurons.json for build_subcircuit.py and brain environment.
 """
 from pathlib import Path
 
@@ -16,7 +16,7 @@ BRAIN = ROOT / "external" / "Drosophila_brain_model"    #Shiu et al. brain model
 PATH_COMP = BRAIN / "Completeness_783.csv"              #neuron list (783 version, matches annotations)
 PATH_CON = BRAIN / "Connectivity_783.parquet"           #connection list (783 version)
 PATH_ANN = ROOT / "external" / "flywire_annotations" / "supplemental_files" / "Supplemental_file1_neuron_annotations.tsv"  #FlyWire neuron labels
-OUT = ROOT / "configs" / "neurons.json"                 #chosen neurons are saved (committed, not gitignored)                    #chosen neurons are saved
+OUT = ROOT / "configs" / "neurons.json"                 #chosen neurons are saved (committed, not gitignored)
 
 def load():
     """Load the 783 brain model & FlyWire annotations.

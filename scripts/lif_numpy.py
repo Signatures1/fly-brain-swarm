@@ -1,5 +1,5 @@
 """
-Fast NumPy version of the Shiu et al. fly-brain LIF model (Week 1).
+Fast NumPy version of the Shiu et al. fly-brain LIF model (Week 1, used again in Week 3).
 Brian2 is too slow when paused every control step (1/48 s), so this runs the
 same equations & constants as model.py, & can run one brain per drone at once.
 """
@@ -41,7 +41,7 @@ class FlyBrainLIF:
         con = pd.read_parquet(folder / "connectivity.parquet")                  #small connection table
 
         self.p = params                                                         #model constants
-        self.dt = dt                                                            #time step (ms), same as Brian2's default
+        self.dt = dt                                                            #time step (ms), same as Brian2's default (dt 0.1)
         self.B = n_brains                                                       #num of brains (1 per drone)
         self.n = len(comp)                                                      #num of neurons per brain
         self.flyid2i = {f: i for i, f in enumerate(comp.index)}                 #FlyWire ID -> small-brain index
@@ -51,7 +51,7 @@ class FlyBrainLIF:
         post = con["Postsynaptic_Index"].to_numpy()                             #"to" neuron
         self.W = sp.csr_matrix((w, (pre, post)), shape=(self.n, self.n))        #W[a, b] = how hard neuron a kicks neuron b
 
-        self.D = int(round(params["t_dly"] / dt))                               #delay in time steps (1.8 / 0.1 = 18)
+        self.D = int(round(params["t_dly"] / dt))                               #delay in time steps (1.8 / 0.1 = 18) (dt 0.1)
         self.rng = np.random.default_rng(seed)                                  #random nums for Poisson inputs
         self.inputs = np.array([], dtype=int)                                   #input neurons
         self.reset()                                                           #start at rest
@@ -73,7 +73,7 @@ class FlyBrainLIF:
         self.v = np.full((B, n), self.p["v_0"])                                 #all voltages at rest
         self.g = np.zeros((B, n))                                               #no kicks yet
         self.rfc = np.zeros((B, n))                                             #nobody is resting after a spike
-        self.buf = np.zeros((self.D, B, n))                                     #18 slots holding kicks that haven't arrived yet (1.8 ms delay)
+        self.buf = np.zeros((self.D, B, n))                                     #18 slots holding kicks that haven't arrived yet (1.8 ms delay) (dt 0.1)
         self.k = 0                                                              #step counter (picks which buf slot to use)
 
     def run(self, duration_ms, rates_hz):
@@ -91,9 +91,9 @@ class FlyBrainLIF:
         prob = np.asarray(rates_hz, dtype=float) * dt / 1000                    #chance of input kick per step
         counts = np.zeros((self.B, self.n), dtype=np.int32)                     #spike counter
 
-        for _ in range(int(round(duration_ms / dt))):                           #one loop = 0.1 ms
-            #1. delayed input arrives: kicks sent D (18) steps ago are added to g
-            slot = self.k % self.D                                              #buffer slot for this step (cycles 0..17)
+        for _ in range(int(round(duration_ms / dt))):                           #one loop = 0.1 ms (dt 0.1)
+            #1. delayed input arrives: kicks sent D steps ago (18 at dt 0.1) are added to g
+            slot = self.k % self.D                                              #buffer slot for this step (cycles 0..D-1)
             self.g += self.buf[slot]
             self.buf[slot] = 0.0                                                #clear the slot so it can hold new kicks
 
@@ -125,7 +125,7 @@ class FlyBrainLIF:
         return counts
 
 if __name__ == "__main__":
-    #quick self-test: load the 1000-neuron subcircuit, run 2 brains for 100 ms, check they spike
+    #quick self-test (week 1 sugar inputs on n1000, 630 data): run 2 brains for 100 ms, check they spike
     import sys
     ROOT = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(ROOT / "scripts"))
