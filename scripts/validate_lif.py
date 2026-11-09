@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "scripts"))                               #files i
 sys.path.insert(0, str(ROOT / "external" / "Drosophila_brain_model"))   #model.py (Brian2)
 
 from lif_numpy import FlyBrainLIF
+from rate_brain import FlyBrainRate                                     
 
 FOLDER = ROOT / "data" / "subcircuits" / "io_n2000"     #subcircuit from build_subcircuit.py
 RUN_S = 5.0                                             #brain time per run (longer = less random noise)
@@ -67,6 +68,27 @@ def rates_numpy(inputs, dt):
 
     return counts[0] / RUN_S, wall                      #spikes -> Hz
 
+def rates_rate(input, dt=1.0):
+    """Run the rate brain & return the firing rate of every neuron.
+
+    Args:
+        inputs: FlyWire IDs of the input neurons
+        dt: time step in ms
+
+    Returns:
+        rates: firing rate (Hz) per neuron, shape (n_neurons,)
+        wall: wall seconds for the run
+    """
+    brain = FlyBrainRate(FOLDER, n_brains=1, dt=dt)                     #one brain, given time step
+    brain.set_inputs(inputs)                                            #tell it which neurons are inputs
+    rates = np.full((1, len(inputs)), RATE_HZ)                          #150 Hz on every input
+
+    t0 = time.time()                                                    #start timer
+    counts = brain.run(RUN_S * 1000, rates)                             #run 5 s of brain time
+    wall = time.time() - t0                                             #how long it actually took
+
+    return counts[0] / RUN_S, wall                                      #expected spikes -> Hz
+
 if __name__ == "__main__":
     with open(ROOT / "configs" / "neurons.json") as f:
         io = json.load(f)                                               #chosen inputs/outputs (select_neurons.py)
@@ -76,8 +98,8 @@ if __name__ == "__main__":
     out_idx = np.array([list(ids).index(o) for o in outputs])           #output DNs as subcircuit indices
 
     runs = {"brian2": rates_brian2(inputs),                             #original model (reference)
-            "numpy dt0.1": rates_numpy(inputs, 0.1),                    #our brain, same time step as brian2
-            "numpy dt0.2": rates_numpy(inputs, 0.2)}                    #our brain, 2x bigger step (~2x faster)
+            "numpy dt0.2": rates_numpy(inputs, 0.2),                    #our brain, 2x bigger step (~2x faster)
+            "rate dt1": rates_rate(inputs, 1.0)}                        #rate brain (no spikes, 10x bigger step)                    
     ref = runs["brian2"][0]                                             #brian2 rates, everything gets compared to this
 
     #r = correlation: 1 = same pattern of rates as brian2, 0 = no relation
