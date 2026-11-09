@@ -53,7 +53,14 @@ class BrainEnv:
         self.out_idx = np.array([self.brain.flyid2i[o] for o in outputs])                   #DNs as subcircuit indices
 
         self.n_in = len(inputs)                                     #16 encoder outputs per drone
-        self.W, self.b = self.default_decoder(len(outputs))         #fixed decoder (changed in step 5)
+        
+        dec_path = ROOT / "configs" / f"decoder_{model}.json"       #calibrated decoder (calibrate_decoder.py)
+        if dec_path.exists():
+            with open(dec_path) as f:
+                dec = json.load(f)
+            self.W, self.b = np.array(dec["W"]), np.array(dec["b"]) #fixed calibrated decoder
+        else:
+            self.W, self.b = self.default_decoder(len(outputs))     #placeholder until calibrated
 
         #same sizes as GoalEnv, except the action = encoder output
         self.obs_dim = self.env.obs_dim                             #20 (actor sees the same obs)
