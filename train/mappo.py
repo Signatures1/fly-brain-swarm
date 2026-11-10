@@ -14,6 +14,7 @@ from pathlib import Path
 from torch.utils.tensorboard import SummaryWriter
 
 from envs.goal_env import GoalEnv, DECISION_STEPS
+from envs.brain_env import BrainEnv
 from train.networks import Actor, Critic
 
 def collect(env, actor, critic, obs, n_steps):
@@ -159,7 +160,7 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
 
     return {"policy_loss": policy_loss.item(), "value_loss": value_loss.item(), "entropy": entropy.item(), "kl": kl}
 
-def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, run="test", save_every=10, decision_steps=DECISION_STEPS):
+def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, run="test", save_every=10, decision_steps=DECISION_STEPS, brain=None):
     """Train MAPPO: repeat collect -> score -> update, with logging & checkpoints.
 
     Args:
@@ -171,6 +172,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
         run: name of THIS run (folder under results/mappo/)
         save_every: checkpoint every THIS many rounds
         decision_steps: control steps each action is held for (5 = ~9.6 decisions per s)
+        brain: None = B1 (actor -> drone actions), "spike" or "rate" = actor is the encoder of the fly brain
     """
     np.random.seed(seed)
     torch.manual_seed(seed)                     #same seed -> same network start + same sampling
@@ -179,7 +181,11 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
     out.mkdir(parents=True, exist_ok=True)      #create it if doesnt exist; fine if it exists
     writer = SummaryWriter(out)                 #TensorBoard logger: writes learning curves into that folder
 
-    env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps)  #the enviroment the drones train in
+    if brain:                                                                           #actor = encoder (16 input rates) -> brain -> decoder
+        env = BrainEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, model=brain)
+    else:                                                                               #B1: actor -> drone actions directly
+        env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps)
+
     actor, critic = Actor(env.obs_dim, env.act_dim), Critic(env.state_dim)              #fresh (untrained) pilot + judge
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=lr) #Adam: tool that applies weight changes; lr = step size
 
@@ -199,7 +205,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
 
         #2. score: which actions were better/worse than expected
         with torch.no_grad():                                               #predicting, not learning
-            last_val = critic(torch.as_tensor(env.global_state(), dtype=torch.float32))    #value of where collecting stopped (for last steps score)
+            last_val = critic(torch.as_tensor(env.global_state(), dtype=torch.float32))     #value of where collecting stopped (for last steps score)
         adv, ret = compute_gae(data, last_val)                              #advantages (actor) + target values (critic)
 
         #3. update: nudge actor + critic using this batch
@@ -216,24 +222,25 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
             writer.add_scalar("episode/success_rate", success, it)
             writer.add_scalar("episode/crash_rate", crash, it)
             print(f"iter {it:4d} | return {avg_ret:7.2f} | goals {avg_goals:.2f} | success {success:4.0%} "
-                  f"| crash {crash:4.0%} | {time.time() - start:5.0f} s")    #one progress line in the terminal
+                  f"| crash {crash:4.0%} | {time.time() - start:5.0f} s")   #one progress line in the terminal
         for k, v in losses.items():
             writer.add_scalar(f"loss/{k}", v, it)                                       #policy loss, value loss, entropy curves
         writer.add_scalar("loss/action_std", actor.log_std.exp().mean().item(), it)     #exploration level (slowly drops as it learns)
         writer.add_scalar("loss/lr", opt.param_groups[0]["lr"], it)                     #current learning rate (shrinks over training)
 
         #5. checkpoint: save the networks so progress isn't lost
-        if it % save_every == 0 or it == iters:                              #every save_every rounds, and always at end
-            torch.save({"actor": actor.state_dict(),                         #actor weights (evaluate.py loads)
-                        "critic": critic.state_dict(),                       #critic weights (resume training)
-                        "opt": opt.state_dict(),                             #optimizer memory (resume training)
-                        "iter": it,                                          #which round it is
-                        "config": {"drones": drones, "goals": goals, "seconds": seconds, "seed": seed,     #setup used
-                                   "obs_dim": env.obs_dim, "act_dim": env.act_dim,                        #network sizes (evaluate.py rebuilds the actor)
-                                   "state_dim": env.state_dim, "decision_steps": decision_steps}},
-                       out / f"ckpt_{it:04d}.pt")                            #(ex: ckpt_0050.pt) (4 digits so files sort in order)
+        if it % save_every == 0 or it == iters:                             #every save_every rounds, and always at end
+            torch.save({"actor": actor.state_dict(),                        #actor weights (evaluate.py loads)
+                        "critic": critic.state_dict(),                      #critic weights (resume training)
+                        "opt": opt.state_dict(),                            #optimizer memory (resume training)
+                        "iter": it,                                         #which round it is
+                        "config": {"drones": drones, "goals": goals, "seconds": seconds, "seed": seed,      #setup used
+                                   "obs_dim": env.obs_dim, "act_dim": env.act_dim,                          #network sizes (evaluate.py rebuilds the actor)
+                                   "state_dim": env.state_dim, "decision_steps": decision_steps,
+                                   "brain": brain}},                        #None = B1, "spike"/"rate" = brain run
+                       out / f"ckpt_{it:04d}.pt")                           #(ex: ckpt_0050.pt) (4 digits so files sort in order)
 
-    writer.close()                                                           #finish writing the TensorBoard log
+    writer.close()                                                          #finish writing the TensorBoard log
     print(f"done: {iters} iters in {time.time() - start:.0f} s -> {out}")   #total time + where results are
 
 def self_test():
@@ -256,7 +263,7 @@ def self_test():
 
     #part 3: score
     with torch.no_grad():
-        last_val = critic(torch.as_tensor(env.global_state(), dtype=torch.float32))    #value of where collecting stopped
+        last_val = critic(torch.as_tensor(env.global_state(), dtype=torch.float32))     #value of where collecting stopped
     adv, ret = compute_gae(data, last_val)
     print("adv shape:", tuple(adv.shape), "| ret shape:", tuple(ret.shape))
     print(f"adv mean {adv.mean():.2f}, std {adv.std():.2f} | biggest {adv.max():.2f}, smallest {adv.min():.2f}")
@@ -270,20 +277,21 @@ def self_test():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="train MAPPO + MLP (baseline B1)")
-    parser.add_argument("--self_test", action="store_true")                  #run the quick parts 2-4a check instead of training
+    parser.add_argument("--self_test", action="store_true")                         #run the quick parts 2-4a check instead of training
     parser.add_argument("--drones", type=int, default=1)
     parser.add_argument("--goals", type=int, default=1)
-    parser.add_argument("--seconds", type=float, default=5)                  #episode length (short for early tests)
-    parser.add_argument("--iters", type=int, default=50)                     #collect/update rounds
-    parser.add_argument("--steps", type=int, default=1024)                   #decisions collected per round (bigger = steadier updates)
-    parser.add_argument("--lr", type=float, default=1e-4)                    #learning rate (smaller = more stable)
+    parser.add_argument("--seconds", type=float, default=5)                         #episode length (short for early tests)
+    parser.add_argument("--iters", type=int, default=50)                            #collect/update rounds
+    parser.add_argument("--steps", type=int, default=1024)                          #decisions collected per round (bigger = steadier updates)
+    parser.add_argument("--lr", type=float, default=1e-4)                           #learning rate (smaller = more stable)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--run", type=str, default="test")                   #results/mappo/<run>/
-    parser.add_argument("--save_every", type=int, default=10)                #checkpoint frequency
-    parser.add_argument("--decision_steps", type=int, default=DECISION_STEPS)    #control steps per decision (5 = ~9.6 Hz)
+    parser.add_argument("--run", type=str, default="test")                          #results/mappo/<run>/
+    parser.add_argument("--save_every", type=int, default=10)                       #checkpoint frequency
+    parser.add_argument("--decision_steps", type=int, default=DECISION_STEPS)       #control steps per decision (5 = ~9.6 Hz)
+    parser.add_argument("--brain", choices=["spike", "rate"], default=None)         #None = B1 MLP; spike/rate = fly brain
     args = parser.parse_args()
 
     if args.self_test:
-        self_test()                                                          #quick sanity check
+        self_test()                                                                 #quick sanity check
     else:
-        train(**{k: v for k, v in vars(args).items() if k != "self_test"})   #real training (every option except --self_test)
+        train(**{k: v for k, v in vars(args).items() if k != "self_test"})          #real training (every option except --self_test)

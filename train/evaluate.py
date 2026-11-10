@@ -10,13 +10,14 @@ import numpy as np
 import torch
 
 from envs.goal_env import GoalEnv, CTRL_HZ, DECISION_STEPS
+from envs.brain_env import BrainEnv
 from baselines.pid_rule import rule_policy
 from train.networks import Actor
 
 #1000 so every policy is tested on the SAME layouts it has never seen
 EVAL_SEED = 1000            #layout seed for testing: never used in training (training uses 0, 1, 2, ...)
 
-def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decision_steps=DECISION_STEPS):
+def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decision_steps=DECISION_STEPS, brain=None):
     """Run a policy for many episodes & average the results.
 
     Args:
@@ -25,11 +26,16 @@ def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decis
         episodes: num of episodes to average over
         seed: layout seed (same seed = same layout for all policies)
         decision_steps: control steps each action is held for (same as training)
+        brain: None = GoalEnv, "spike"/"rate" = BrainEnv (policy outputs encoder rates)
 
     Returns:
         dict: success rate, goals per episode, crash rate, avg time s, avg return
     """
-    env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps)  #environment setup (same seed; same 100 layouts)
+    if brain:
+        env = BrainEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, model=brain)    #brain run (same layouts)
+    else:
+        env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps)                  #environment setup (same seed; same 100 layouts)
+    
     success, got, crashes, times, returns = [], [], [], [], []                      #one entry per episode
 
     for _ in range(episodes):                           #play one full episode per loop
@@ -74,10 +80,10 @@ def mappo_policy(ckpt_path):
     actor.eval()                                #testing mode
 
     #inner function: remembers current actor, & matches rule_policys inputs -> evaluate() can use either
-    def policy(obs, ctrl_step_num):                                          #ctrl_step_num isn't used by MAPPO (only rule needs)
-        with torch.no_grad():                                                #just running (not learning)
-            o = torch.as_tensor(obs, dtype=torch.float32)                    #numpy -> torch
-            return actor.dist(o).mean.numpy()                                #average action (no random noise) -> numpy for the environment
+    def policy(obs, ctrl_step_num):                                         #ctrl_step_num isn't used by MAPPO (only rule needs)
+        with torch.no_grad():                                               #just running (not learning)
+            o = torch.as_tensor(obs, dtype=torch.float32)                   #numpy -> torch
+            return actor.dist(o).mean.numpy()                               #average action (no random noise) -> numpy for the environment
     
     return policy, cfg
 
@@ -90,24 +96,27 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", type=float, default=20)                    #episode length (keep the same for every policy)
     parser.add_argument("--episodes", type=int, default=100)                    #episodes to average over
     parser.add_argument("--seed", type=int, default=EVAL_SEED)                  #layout seed (1000 = official; another seed to confirm a checkpoint choice)
+    parser.add_argument("--brain", choices=["spike", "rate"], default=None)     #brain checkpoints: model to evaluate with (default = trained with)
     args = parser.parse_args()
 
     if args.policy == "mappo":
-        policy, cfg = mappo_policy(args.ckpt)                                #load the trained actor
-        drones = args.drones or cfg["drones"]                                #"or": use the typed value, else the training setup
+        policy, cfg = mappo_policy(args.ckpt)                               #load the trained actor
+        drones = args.drones or cfg["drones"]                               #"or": use the typed value, else the training setup
         goals = args.goals or cfg["goals"]
-        decision_steps = cfg["decision_steps"]                               #same decision rate as training
+        decision_steps = cfg["decision_steps"]                              #same decision rate as training
+        brain = args.brain or cfg.get("brain")                              #brain run: train on rate -> evaluate on spike
     else:
-        policy = rule_policy                                                 #B2 already takes (obs, ctrl_step_num)
-        drones, goals = args.drones or 1, args.goals or 1                    #default for the rule: 1 drone, 1 goal
-        decision_steps = DECISION_STEPS                                      #rule decides at the same rate as MAPPO
+        policy = rule_policy                                                #B2 already takes (obs, ctrl_step_num)
+        drones, goals = args.drones or 1, args.goals or 1                   #default for the rule: 1 drone, 1 goal
+        decision_steps = DECISION_STEPS                                     #rule decides at the same rate as MAPPO
+        brain = None                                                        #rule flies drones directly
 
-    r = evaluate(policy, drones, goals, args.seconds, args.episodes, args.seed, decision_steps)    #run the test
+    r = evaluate(policy, drones, goals, args.seconds, args.episodes, args.seed, decision_steps, brain)      #run the test
 
     #print a summary (same format as the B2 script)
-    print(f"\n{args.policy} | {drones} drone(s), {goals} goal(s), {args.episodes} episodes, {args.seconds:.0f} s, seed {args.seed}")
-    print(f"  success rate:   {r['success'] * 100:.0f}%")                    #episodes that collected ALL goals
-    print(f"  goals/episode:  {r['goals']:.2f} of {goals}")                  #average goals collected
-    print(f"  crash rate:     {r['crash'] * 100:.0f}%")                      #episodes that ended in a crash
-    print(f"  avg time:       {r['time']:.1f} s")                            #shorter = finished faster (or crashed early)
-    print(f"  avg return:     {r['return']:.2f}")                            #average total team reward
+    print(f"\n{args.policy} | {drones} drone(s), {goals} goal(s), {args.episodes} episodes, {args.seconds:.0f} s, seed {args.seed}, brain {brain}")
+    print(f"  success rate:   {r['success'] * 100:.0f}%")                   #episodes that collected ALL goals
+    print(f"  goals/episode:  {r['goals']:.2f} of {goals}")                 #average goals collected
+    print(f"  crash rate:     {r['crash'] * 100:.0f}%")                     #episodes that ended in a crash
+    print(f"  avg time:       {r['time']:.1f} s")                           #shorter = finished faster (or crashed early)
+    print(f"  avg return:     {r['return']:.2f}")                           #average total team reward
