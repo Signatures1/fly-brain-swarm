@@ -107,11 +107,65 @@ def fit_decoder(X):
 
     return W, b, info
 
+def fit_matched(X_spike, X_rate, W_rate, b_rate):
+    """Fit the spike decoder to give the same actions as the rate decoder on the same inputs.
+    PCs have no fixed sign or order, so separate PCA decoders can disagree (rate & spike sideways had
+    opposite signs -> a rate-trained policy crashed 100% on spike). Least squares on paired samples fixes that.
+
+    Args:
+        X_spike: spike DN rates (Hz), shape (samples, 32)
+        X_rate: rate DN rates (Hz) for SAME random inputs, shape (samples, 32)
+        W_rate, b_rate: rate decoder (from decoder_rate.json)
+
+    Returns:
+        W: spike decoder weights, shape (3, 32)
+        b: spike decoder bias, shape (3,)
+        info: dict with means, stds, alive DNs, match corr per action (saved for report)
+    """
+    Y = X_rate @ W_rate.T + b_rate                                  #target: rate decoder output before tanh, shape (samples, 3)
+    mu, sd = X_spike.mean(0), X_spike.std(0)                        #mean & spread of each spike DN (saved, & used to find dead DNs)
+
+    alive = sd > MIN_SD                                             #dead spike DNs get weight 0 (same rule as fit_decoder)
+    A = np.c_[X_spike[:, alive], np.ones(len(X_spike))]             #live DN rates + a column of 1s (bias)
+    C = np.linalg.lstsq(A, Y, rcond=None)[0]                        #least squares: A @ C ~ Y, shape (n_alive + 1, 3)
+
+    W = np.zeros((3, X_spike.shape[1]))                             #one row per action, one column per DN (dead DNs = 0)
+    W[:, alive] = C[:-1].T                                          #DN weights
+    b = C[-1]                                                       #bias
+
+    pred = X_spike @ W.T + b                                        #spike decoder output before tanh (same samples, to check the fit)
+
+    info = {"mean_hz": mu.tolist(),                                 #average rate of each spike DN (Hz)
+            "std_hz": sd.tolist(),                                  #spread of each spike DN (Hz)
+            "alive": alive.tolist(),                                #True = DN used, False = dead (weight 0)
+            "match_corr": [float(np.corrcoef(pred[:, i], Y[:, i])[0, 1]) for i in range(3)]}   #per action [fwd, side, turn]: 1 = spike gives the same action as rate
+    
+    return W, b, info
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="calibrate the fixed DN -> action decoder")
     parser.add_argument("--model", default="both", choices=["spike", "rate", "both"])
     parser.add_argument("--rounds", type=int, default=250)                  #decisions per brain (250 x 8 brains = 2000 samples)
+    parser.add_argument("--match", action="store_true")                     #spike decoder fitted to copy decoder_rate.json (needs it first)
     args = parser.parse_args()
+
+    if args.match:
+        start = time.time()
+        with open(ROOT / "configs" / "decoder_rate.json") as f:
+            dec_r = json.load(f)
+        X_rate = collect("rate", args.rounds)                               #same seed -> same random inputs for both brains
+        X_spike = collect("spike", args.rounds)
+        W, b, info = fit_matched(X_spike, X_rate, np.array(dec_r["W"]), np.array(dec_r["b"]))
+        out = ROOT / "configs" / "decoder_spike.json"
+        with open(out, "w") as f:
+            json.dump({"model": "spike",
+                       "method": "least squares: spike DN rates -> rate decoder output (before tanh) on the same "
+                                 "random 0-200 Hz inputs, then tanh",
+                       "samples": len(X_spike), "W": W.tolist(), "b": b.tolist(), **info}, f, indent=2)
+        print(f"spike (matched): {len(X_spike)} samples in {time.time() - start:.0f} s | alive DNs {sum(info['alive'])}/32 | "
+              f"match corr [fwd, side, turn] {np.round(info['match_corr'], 2).tolist()} -> {out.name}")
+        sys.exit()
+
 
     for model in (["spike", "rate"] if args.model == "both" else [args.model]):
         start = time.time()
