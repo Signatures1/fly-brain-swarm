@@ -97,7 +97,7 @@ def select_neurons(df_con, seed_idx, size, batch_frac=0.25, keep_idx=None):
         best = np.argpartition(-score, k - 1)[:k]                       #pick the k outside neurons with highest score
         selected[best] = True                                           #add them to our group
 
-    return np.flatnonzero(selected)                                     #give back index of every neuron we kept
+    return np.flatnonzero(selected)                                     #give back index of every neuron kept
 
 def build(size, seeds=None, df_comp=None, df_con=None, out_root=OUT_ROOT, keep_ids=None):
     """Make a small brain with "size" neurons & save it in same format as original.
