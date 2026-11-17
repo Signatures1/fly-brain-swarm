@@ -5,6 +5,7 @@ so B1 (MAPPO + MLP), B2 (PID + rule), & later the fly brain are evaluated fairly
 """
 
 import argparse
+from collections import Counter
 
 import numpy as np
 import torch
@@ -17,7 +18,7 @@ from train.networks import Actor
 #1000 so every policy is tested on the SAME layouts it has never seen
 EVAL_SEED = 1000            #layout seed for testing: never used in training (training uses 0, 1, 2, ...)
 
-def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decision_steps=DECISION_STEPS, brain=None):
+def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decision_steps=DECISION_STEPS, brain=None, messages=False, drop_p=0.0):
     """Run a policy for many episodes & average the results.
 
     Args:
@@ -34,9 +35,9 @@ def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decis
     if brain:
         env = BrainEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, model=brain)    #brain run (same layouts)
     else:
-        env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps)                  #environment setup (same seed; same 100 layouts)
+        env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, messages=messages, drop_p=drop_p)    #environment setup (same seed; same 100 layouts)
     
-    success, got, crashes, times, returns = [], [], [], [], []                      #one entry per episode
+    success, got, crashes, times, returns, types = [], [], [], [], [], []           #one entry per episode
 
     for _ in range(episodes):                           #play one full episode per loop
         obs = env.reset()                               #new layout (next one in the fixed sequence)
@@ -52,13 +53,15 @@ def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decis
         crashes.append(info["crashed"])                 #True if crashed
         times.append(env.t / CTRL_HZ)                   #episode length: control steps (env.t) / 48 = seconds
         returns.append(total)                           #total team reward this episode
+        types.append(info["crash_type"])                #"wall", "floor", "drone", "none"
 
     #average every metric over all episodes (True/False averages -> rates, e.g. 0.42 = 42%)
     return {"success": np.mean(success), 
             "goals": np.mean(got), 
             "crash": np.mean(crashes), 
             "time": np.mean(times), 
-            "return": np.mean(returns)
+            "return": np.mean(returns),
+            "crash_types": dict(Counter(types))         #how many episodes ended each way
         }
 
 def mappo_policy(ckpt_path):
@@ -97,6 +100,7 @@ if __name__ == "__main__":
     parser.add_argument("--episodes", type=int, default=100)                    #episodes to average over
     parser.add_argument("--seed", type=int, default=EVAL_SEED)                  #layout seed (1000 = official; another seed to confirm a checkpoint choice)
     parser.add_argument("--brain", choices=["spike", "rate"], default=None)     #brain checkpoints: model to evaluate with (default = trained with)
+    parser.add_argument("--drop_p", type=float, default=0.0)                    #chance each message is lost (0 = all arrive)
     args = parser.parse_args()
 
     if args.policy == "mappo":
@@ -105,18 +109,21 @@ if __name__ == "__main__":
         goals = args.goals or cfg["goals"]
         decision_steps = cfg["decision_steps"]                              #same decision rate as training
         brain = args.brain or cfg.get("brain")                              #brain run: train on rate -> evaluate on spike
+        messages = cfg.get("messages", False)                               #old checkpoints = no messages
     else:
         policy = rule_policy                                                #B2 already takes (obs, ctrl_step_num)
         drones, goals = args.drones or 1, args.goals or 1                   #default for the rule: 1 drone, 1 goal
         decision_steps = DECISION_STEPS                                     #rule decides at the same rate as MAPPO
         brain = None                                                        #rule flies drones directly
+        messages = False                                                    #rule doesnt send messages
 
-    r = evaluate(policy, drones, goals, args.seconds, args.episodes, args.seed, decision_steps, brain)      #run the test
+    r = evaluate(policy, drones, goals, args.seconds, args.episodes, args.seed, decision_steps, brain, messages, args.drop_p)       #run the test
 
     #print a summary (same format as the B2 script)
-    print(f"\n{args.policy} | {drones} drone(s), {goals} goal(s), {args.episodes} episodes, {args.seconds:.0f} s, seed {args.seed}, brain {brain}")
+    print(f"\n{args.policy} | {drones} drone(s), {goals} goal(s), {args.episodes} episodes, {args.seconds:.0f} s, seed {args.seed}, brain {brain}, messages {messages}, drop_p {args.drop_p}")
     print(f"  success rate:   {r['success'] * 100:.0f}%")                   #episodes that collected ALL goals
     print(f"  goals/episode:  {r['goals']:.2f} of {goals}")                 #average goals collected
     print(f"  crash rate:     {r['crash'] * 100:.0f}%")                     #episodes that ended in a crash
     print(f"  avg time:       {r['time']:.1f} s")                           #shorter = finished faster (or crashed early)
     print(f"  avg return:     {r['return']:.2f}")                           #average total team reward
+    print(f"  crash types:    {r['crash_types']}")                          #wall / floor / drone / none counts
