@@ -160,7 +160,7 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
 
     return {"policy_loss": policy_loss.item(), "value_loss": value_loss.item(), "entropy": entropy.item(), "kl": kl}
 
-def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, run="test", save_every=10, decision_steps=DECISION_STEPS, brain=None):
+def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, run="test", save_every=10, decision_steps=DECISION_STEPS, brain=None, messages=False):
     """Train MAPPO: repeat collect -> score -> update, with logging & checkpoints.
 
     Args:
@@ -173,6 +173,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
         save_every: checkpoint every THIS many rounds
         decision_steps: control steps each action is held for (5 = ~9.6 decisions per s)
         brain: None = B1 (actor -> drone actions), "spike" or "rate" = actor is the encoder of the fly brain
+        messages: True = drones send each other 4 nums every decision (B1 only for now)
     """
     np.random.seed(seed)
     torch.manual_seed(seed)                     #same seed -> same network start + same sampling
@@ -182,9 +183,11 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
     writer = SummaryWriter(out)                 #TensorBoard logger: writes learning curves into that folder
 
     if brain:                                                                           #actor = encoder (16 input rates) -> brain -> decoder
+        if messages:
+            raise SystemExit("brain + messages not added yet (week 5)")
         env = BrainEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, model=brain)
     else:                                                                               #B1: actor -> drone actions directly
-        env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps)
+        env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, messages=messages)
 
     actor, critic = Actor(env.obs_dim, env.act_dim), Critic(env.state_dim)              #fresh (untrained) pilot + judge
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=lr) #Adam: tool that applies weight changes; lr = step size
@@ -237,7 +240,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
                         "config": {"drones": drones, "goals": goals, "seconds": seconds, "seed": seed,      #setup used
                                    "obs_dim": env.obs_dim, "act_dim": env.act_dim,                          #network sizes (evaluate.py rebuilds the actor)
                                    "state_dim": env.state_dim, "decision_steps": decision_steps,
-                                   "brain": brain}},                        #None = B1, "spike"/"rate" = brain run
+                                   "brain": brain, "messages": messages}},  #None = B1, "spike"/"rate" = brain run; messages on/off
                        out / f"ckpt_{it:04d}.pt")                           #(ex: ckpt_0050.pt) (4 digits so files sort in order)
 
     writer.close()                                                          #finish writing the TensorBoard log
@@ -286,6 +289,7 @@ if __name__ == "__main__":
     parser.add_argument("--lr", type=float, default=1e-4)                           #learning rate (smaller = more stable)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--run", type=str, default="test")                          #results/mappo/<run>/
+    parser.add_argument("--messages", action="store_true")                          #turn on the 4-num message channel
     parser.add_argument("--save_every", type=int, default=10)                       #checkpoint frequency
     parser.add_argument("--decision_steps", type=int, default=DECISION_STEPS)       #control steps per decision (5 = ~9.6 Hz)
     parser.add_argument("--brain", choices=["spike", "rate"], default=None)         #None = B1 MLP; spike/rate = fly brain
