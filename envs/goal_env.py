@@ -25,6 +25,7 @@ DECISION_STEPS = 5      #control steps per policy decision (48 / 5 = ~9.6 decisi
 MAX_VEL = 0.5           #max horizontal speed (m/s)
 MAX_YAW_RATE = 1.0      #max turn rate (rad/s)
 ACT_DIM = 3             #actions per drone: forward, sideways, turn
+MSG_DIM = 4             #message size per drone (the AI chooses what 4 nums mean)
 
 #sensing
 N_RAYS = 7                  #lidar beams per drone (goal detector uses the same 7 directions)
@@ -43,7 +44,7 @@ GOAL_RADIUS = 0.2       #how close a drone must get to collect a goal m
 class GoalEnv:
     """N drones must collect G goals as a team in a walled arena."""
 
-    def __init__(self, n_drones=2, n_goals=3, episode_s=EPISODE_S, gui=False, seed=0, decision_steps=DECISION_STEPS):
+    def __init__(self, n_drones=2, n_goals=3, episode_s=EPISODE_S, gui=False, seed=0, decision_steps=DECISION_STEPS, messages=False, drop_p=0.0):
         """Create the simulator and one PID controller per drone.
 
         Args:
@@ -53,6 +54,8 @@ class GoalEnv:
             gui: True = open PyBullet window; False = don't open PyBullet window
             seed: random seed 
             decision_steps: control steps the same action is held for (5 = ~9.6 decisions per s)
+            messages: True = drones send each other 4 nums every decision (w4)
+            drop_p: chance each message is lost (0 = all arrive)
         """
         self.N = n_drones
         self.G = n_goals
@@ -61,8 +64,10 @@ class GoalEnv:
         self.rng = np.random.default_rng(seed)      #random layouts
         self.msg_rng = np.random.default_rng(seed + 1)  #message drops (week 4), separate so layouts don't change with drop p
 
-        self.obs_dim = OBS_DIM                      #observation size per drone (20)
-        self.act_dim = ACT_DIM                      #action size per drone (3)
+        self.messages = messages                                    #True = message channel on
+        self.drop_p = drop_p                                        #chance each message is lost
+        self.obs_dim = OBS_DIM + (MSG_DIM + 1 if messages else 0)   #20, or 25 with messages (4 avg message + 1 count)
+        self.act_dim = ACT_DIM + (MSG_DIM if messages else 0)       #3, or 7 with messages (3 moves + 4 message)
         self.state_dim = 6 * n_drones + 3 * n_goals + 1     #global state size: 6 per drone + 3 per goal + time left
 
         self.sim = CtrlAviary(drone_model=DroneModel.CF2X,
@@ -102,21 +107,23 @@ class GoalEnv:
         Returns:
             observation of every drone, shape (n_drones, obs_dim)
         """
-        points = self._random_points(self.N + self.G)                        #drones + goals, all spread out
-        self.sim.INIT_XYZS = points[:self.N]                                 #drone start spots
-        self.goals = points[self.N:]                                         #goal spots
-        self.collected = np.zeros(self.G, dtype=bool)                        #no goals collected yet
+        points = self._random_points(self.N + self.G)           #drones + goals, all spread out
+        self.sim.INIT_XYZS = points[:self.N]                    #drone start spots
+        self.goals = points[self.N:]                            #goal spots
+        self.collected = np.zeros(self.G, dtype=bool)           #no goals collected yet
 
-        self.collected_by = np.full(self.G, -1)                              #credits drone for goal collected (-1 = none yet)
-        self.last_action = np.zeros((self.N, ACT_DIM))                       #no actions yet (energy penalty)
+        self.collected_by = np.full(self.G, -1)                 #credits drone for goal collected (-1 = none yet)
+        self.last_action = np.zeros((self.N, ACT_DIM))          #no actions yet (energy penalty)
 
-        state, _ = self.sim.reset()                                          #rebuild sim at new spots
+        state, _ = self.sim.reset()                             #rebuild sim at new spots
         for c in self.pid:
-            c.reset()                                                        #clear PID memory
-        self.yaw_target = state[:, 9].copy()                                 #current heading of each drone
-        self.t = 0                                                           #step counter
+            c.reset()                                           #clear PID memory
+        self.yaw_target = state[:, 9].copy()                    #current heading of each drone
+        self.t = 0                                              #step counter
         self.state = state
-        return self._get_obs()                                               #what each drone sees at the start
+
+        self.inbox = np.zeros((self.N, MSG_DIM + 1))            #no messages at start (clear messages)
+        return self._get_obs()                                  #what each drone sees at the start
 
     def step(self, actions):
         """Move every drone one decision: the same action for decision_steps control steps (1/48 s each).
@@ -131,17 +138,33 @@ class GoalEnv:
             done: True if all goals collected, a crash happened, or time is up
             info: dict with goals collected, the credit for those goals, crash flag + type, control step count
         """
-        a = np.clip(np.asarray(actions, dtype=float), -1, 1)                  #clip actions to -1..1
-        self.last_action = a                                                  #saved for the energy penalty
+        a = np.clip(np.asarray(actions, dtype=float), -1, 1)        #clip actions to -1..1
 
-        total = 0.0                                                           #team reward over this decision
-        for _ in range(self.decision_steps):                                  #hold the same action for k control steps
-            reward, done, info = self._ctrl_step(a)                           #one control step (1/48 s)
+        move = a[:, :ACT_DIM]                                       #first 3 = flying
+        if self.messages:
+            self._send(a[:, ACT_DIM:])                              #last 4 = message (seen next decision)
+        self.last_action = move                                     #energy penalty only on flying
+
+        total = 0.0                                                 #team reward over this decision
+        for _ in range(self.decision_steps):                        #hold the same action for k control steps
+            reward, done, info = self._ctrl_step(move)              #one control step (1/48 s)
             total += reward
             if done:
-                break                                                         #episode over: stop early
+                break                                               #episode over: stop early
         
         return self._get_obs(), total, done, info
+    
+    def _send(self, msgs):
+        """Deliver each drones message to the other drones (some may be lost).
+
+        Args:
+            msgs: message per drone, shape (n_drones, 4), each -1..1
+        """
+        arrived = self.msg_rng.random((self.N, self.N)) >= self.drop_p  #arrived[j, i]: did drone i's message reach drone j
+        np.fill_diagonal(arrived, False)                                #a drone doesnt message itself
+        count = arrived.sum(1)                                          #num of messages each drone got
+        avg = (arrived @ msgs) / np.maximum(count, 1)[:, None]          #average of arrived messages (0 if none)
+        self.inbox = np.column_stack([avg, count / max(self.N - 1, 1)]) #+ count scaled 0..1
 
     def _ctrl_step(self, a):
         """Move every drone one control step (1/48 s) with the PID.
@@ -154,27 +177,28 @@ class GoalEnv:
             done: True if all goals collected, a crash happened, or time is up
             info: same as step()
         """
-        yaw = self.state[:, 9]                                                #current heading of each drone
-        fwd = a[:, 0] * MAX_VEL                                               #forward speed (m/s)
-        side = a[:, 1] * MAX_VEL                                              #sideways speed (m/s)
-        vx = np.cos(yaw) * fwd - np.sin(yaw) * side                           #rotate drone directions -> world x
-        vy = np.sin(yaw) * fwd + np.cos(yaw) * side                           #... -> world y
+        yaw = self.state[:, 9]                                              #current heading of each drone
+        fwd = a[:, 0] * MAX_VEL                                             #forward speed (m/s)
+        side = a[:, 1] * MAX_VEL                                            #sideways speed (m/s)
+        vx = np.cos(yaw) * fwd - np.sin(yaw) * side                         #rotate drone directions -> world x
+        vy = np.sin(yaw) * fwd + np.cos(yaw) * side                         #... -> world y
 
-        self.yaw_target += a[:, 2] * MAX_YAW_RATE / CTRL_HZ                   #rotate: move the heading target a bit each step
-        self.yaw_target = (self.yaw_target + np.pi) % (2 * np.pi) - np.pi     #keep heading between -pi and pi
+        self.yaw_target += a[:, 2] * MAX_YAW_RATE / CTRL_HZ                 #rotate: move the heading target a bit each step
+        self.yaw_target = (self.yaw_target + np.pi) % (2 * np.pi) - np.pi   #keep heading between -pi and pi
 
-        rpms = np.zeros((self.N, 4))                                          #motor speeds for each drone
+        rpms = np.zeros((self.N, 4))                                        #motor speeds for each drone
         for j in range(self.N):
             rpms[j], _, _ = self.pid[j].computeControlFromState(
                 control_timestep=self.sim.CTRL_TIMESTEP,
                 state=self.state[j],
                 target_pos=np.array([self.state[j, 0], self.state[j, 1], FLY_Z]),   #x, y = drone location (only speed matters), z = flight height (PID holds altitude)
-                target_vel=np.array([vx[j], vy[j], 0.0]),                     #set velocity (no up/down)
-                target_rpy=np.array([0.0, 0.0, self.yaw_target[j]]))          #set level, face target heading
+                target_vel=np.array([vx[j], vy[j], 0.0]),                   #set velocity (no up/down)
+                target_rpy=np.array([0.0, 0.0, self.yaw_target[j]]))        #set level, face target heading
 
-        self.state, _, _, _, _ = self.sim.step(rpms)                          #physics for one control step
+        self.state, _, _, _, _ = self.sim.step(rpms)        #physics for one control step
         self.t += 1
-        return self._reward_and_done()                                        #goals, crashes, team reward
+
+        return self._reward_and_done()                      #goals, crashes, team reward
 
     def _ray_dirs(self):
         """Direction of every ray for all drones (40 degrees view).
@@ -182,9 +206,9 @@ class GoalEnv:
         Returns:
             unit vectors, shape (n_drones, 7, 2)
         """
-        offsets = np.linspace(-RAY_FOV / 2, RAY_FOV / 2, N_RAYS)              #angle of each ray vs the nose (-20,...,+20 deg)
-        angles = self.state[:, 9:10] + offsets                                #world angle of each ray = heading + offset
-        return np.stack([np.cos(angles), np.sin(angles)], axis=-1)            #angle -> (x, y) direction
+        offsets = np.linspace(-RAY_FOV / 2, RAY_FOV / 2, N_RAYS)            #angle of each ray vs the nose (-20,...,+20 deg)
+        angles = self.state[:, 9:10] + offsets                              #world angle of each ray = heading + offset
+        return np.stack([np.cos(angles), np.sin(angles)], axis=-1)          #angle -> (x, y) direction
 
     @staticmethod
     def _hit_circles(o, dirs, centers, r):
@@ -200,18 +224,18 @@ class GoalEnv:
             dist per ray, shape (7,), RAY_LEN if nothing hit
         """
         if len(centers) == 0:
-            return np.full(len(dirs), RAY_LEN)                  #no circles -> every ray sees nothing
+            return np.full(len(dirs), RAY_LEN)          #no circles -> every ray sees nothing
         
-        w = centers - o                                         #vector from drone to each circle's center
-        tc = dirs @ w.T                                         #dist along each ray to the point closest to each center
+        w = centers - o                                 #vector from drone to each circle's center
+        tc = dirs @ w.T                                 #dist along each ray to the point closest to each center
 
-        d2 = (w ** 2).sum(1) - tc ** 2                          #squared sideways gap between the ray and each center
-        hit = (d2 <= r ** 2) & (tc > 0)                         #hit if the gap is smaller than the radius & the circle is in front
+        d2 = (w ** 2).sum(1) - tc ** 2                  #squared sideways gap between the ray and each center
+        hit = (d2 <= r ** 2) & (tc > 0)                 #hit if the gap is smaller than the radius & the circle is in front
 
-        t = tc - np.sqrt(np.clip(r ** 2 - d2, 0, None))         #step back from the closest point to where the ray enters the circle
-        t = np.where(hit, np.clip(t, 0, None), RAY_LEN)         #rays that miss get full length
+        t = tc - np.sqrt(np.clip(r ** 2 - d2, 0, None)) #step back from the closest point to where the ray enters the circle
+        t = np.where(hit, np.clip(t, 0, None), RAY_LEN) #rays that miss get full length
 
-        return np.minimum(t.min(axis=1), RAY_LEN)               #per ray, keep the nearest circle hit (max = 1.5 m)
+        return np.minimum(t.min(axis=1), RAY_LEN)       #per ray, keep the nearest circle hit (max = 1.5 m)
 
     @staticmethod
     def _hit_walls(o, dirs):
@@ -251,29 +275,32 @@ class GoalEnv:
         goals_left = self.goals[~self.collected, :2]        #locations of goals not collected (collected vanish)
         obs = np.zeros((self.N, OBS_DIM))                   #empty table: one row of 20 nums per drone
 
-        for j in range(self.N):                                               #build current drone observation
-            o = self.state[j, :2]                                             #where the rays spawn (drones current location)
-            others = np.delete(self.state[:, :2], j, axis=0)                  #x, y of OTHER drone(s) (drone can't see itself)
+        for j in range(self.N):                             #build current drone observation
+            o = self.state[j, :2]                           #where the rays spawn (drones current location)
+            others = np.delete(self.state[:, :2], j, axis=0)#x, y of OTHER drone(s) (drone can't see itself)
 
-            goal_d = self._hit_circles(o, dirs[j], goals_left, GOAL_RADIUS)   #goal detector: per ray, distance to the nearest goal
-            obst_d = np.minimum(self._hit_walls(o, dirs[j]),                  #lidar: per beam, distance to the nearest wall
-                                self._hit_circles(o, dirs[j], others, DRONE_RADIUS))   #or other drone, (whichever is closer)
+            goal_d = self._hit_circles(o, dirs[j], goals_left, GOAL_RADIUS) #goal detector: per ray, distance to the nearest goal
+            obst_d = np.minimum(self._hit_walls(o, dirs[j]),                #lidar: per beam, distance to the nearest wall
+                                self._hit_circles(o, dirs[j], others, DRONE_RADIUS))    #or other drone, (whichever is closer)
 
             yaw = self.state[j, 9]                          #current drones facing (rad)
             vx, vy = self.state[j, 10:12]                   #current drones velocity in world x, y (m/s)
             v_fwd = np.cos(yaw) * vx + np.sin(yaw) * vy     #world -> drone: speed toward its nose (opposite of _ctrl_step())
             v_side = -np.sin(yaw) * vx + np.cos(yaw) * vy   #world -> drone: speed to its left
 
-            obs[j] = np.concatenate([goal_d / RAY_LEN,              #7 goal-detector rays: 0 = on goal, <1 = goal seen, 1 = no goal within 1.5 m
-                                     obst_d / RAY_LEN,              #7 lidar beams (walls/drones): ~0.07 = crash (0.1 m), <1 = drone/wall ahead, 1 = clear for 1.5 m
-                                     [o[0] / ARENA,                 #own x: -1 = left wall, 1 = right wall
-                                      o[1] / ARENA,                 #own y: -1 = back wall, 1 = front wall
-                                      np.sin(yaw),                  #heading as sin & cos (no jump at -pi/pi)
+            obs[j] = np.concatenate([goal_d / RAY_LEN,      #7 goal-detector rays: 0 = on goal, <1 = goal seen, 1 = no goal within 1.5 m
+                                     obst_d / RAY_LEN,      #7 lidar beams (walls/drones): ~0.07 = crash (0.1 m), <1 = drone/wall ahead, 1 = clear for 1.5 m
+                                     [o[0] / ARENA,         #own x: -1 = left wall, 1 = right wall
+                                      o[1] / ARENA,         #own y: -1 = back wall, 1 = front wall
+                                      np.sin(yaw),          #heading as sin & cos (no jump at -pi/pi)
                                       np.cos(yaw),
-                                      v_fwd / MAX_VEL,              #forward speed: max forward = 1 & max backward = -1
-                                      v_side / MAX_VEL]])           #sideways speed: max left = 1, max right = -1
+                                      v_fwd / MAX_VEL,      #forward speed: max forward = 1 & max backward = -1
+                                      v_side / MAX_VEL]])   #sideways speed: max left = 1, max right = -1
             
-        return obs          #all observations, shape (N, 20)
+        if self.messages:                           #if message channel on
+            obs = np.hstack([obs, self.inbox])      #add 4 avg message + count -> shape (N, 25)
+
+        return obs                                  #all observations, shape (N, 20) or (N, 25) with messages
 
     def global_state(self):
         """Full state for the centralized critic (training only, drones never see it).
@@ -324,7 +351,7 @@ class GoalEnv:
         np.fill_diagonal(gaps, np.inf)                                      #ignore drone distance from comparing itself
         hit_drone = gaps.min() < 2 * DRONE_RADIUS                           #two drones touching (collision)
         crashed = bool(hit_wall or hit_floor or hit_drone)
-        crash_type = "drone" if hit_drone else "wall" if hit_wall else "floor" if hit_floor else "none"    #first match if more than one
+        crash_type = "drone" if hit_drone else "wall" if hit_wall else "floor" if hit_floor else "none"     #first match if more than one
 
         if crashed:
             reward += R_COLLISION       #-10 for collision
@@ -345,7 +372,7 @@ if __name__ == "__main__":
         obs = env.reset()
         total, done, t = 0.0, False, 0
         while not done:
-            actions = env.rng.uniform(-1, 1, size=(2, ACT_DIM))             #random actions for both drones
+            actions = env.rng.uniform(-1, 1, size=(2, ACT_DIM))         #random actions for both drones
             obs, reward, done, info = env.step(actions)
             total += reward
             t += 1
