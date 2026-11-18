@@ -17,7 +17,7 @@ from envs.goal_env import GoalEnv, DECISION_STEPS
 from envs.brain_env import BrainEnv
 from train.networks import Actor, Critic
 
-def collect(env, actor, critic, obs, n_steps):
+def collect(env, actor, critic, obs, n_steps, ippo=False):
     """Fly the drones with the current actor for n_steps and record everything.
 
     Args:
@@ -40,7 +40,7 @@ def collect(env, actor, critic, obs, n_steps):
 
     for _ in range(n_steps):
         o = torch.as_tensor(obs, dtype=torch.float32)       #numpy -> torch
-        s = torch.as_tensor(env.global_state(), dtype=torch.float32)    #global state for the critic (training only)
+        s = o if ippo else torch.as_tensor(env.global_state(), dtype=torch.float32)    #critic input: own obs (IPPO) or global state (MAPPO)
 
         with torch.no_grad():                               #running and saving, no learning
             d = actor.dist(o)                               #each drones action distribution (average + randomness)
@@ -88,7 +88,7 @@ def compute_gae(data, last_val, gamma=0.99, lam=0.95):
     """
     rew, val, done = data["rew"], data["val"], data["done"]
     n = len(rew)
-    adv = torch.zeros(n)
+    adv = torch.zeros_like(val)     #(n_steps,) for MAPPO, (n_steps, n_drones) for IPPO (one value per drone)
     gae = 0.0               #running blended score (built backwards)
 
     for t in reversed(range(n)):                                #go from the last step back to the first
@@ -135,7 +135,7 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
             d = actor.dist(obs)                                     #actors current opinion
             logp = d.log_prob(data["act"][b]).sum(-1)               #new likelihood for old actions; per drone
             ratio = torch.exp(logp - data["logp"][b])               #new / old likelihood (1 = unchanged)
-            a = adv[b].unsqueeze(-1)                                #same team advantage for all drones
+            a = adv[b] if adv.dim() == 2 else adv[b].unsqueeze(-1)  #IPPO: own advantage per drone; MAPPO: same team advantage for all drones
 
             unclipped = ratio * a                                   #normal policy-gradient push
             clipped = torch.clamp(ratio, 1 - clip, 1 + clip) * a    #same push (capped at +-20% change)
@@ -160,7 +160,7 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
 
     return {"policy_loss": policy_loss.item(), "value_loss": value_loss.item(), "entropy": entropy.item(), "kl": kl}
 
-def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, run="test", save_every=10, decision_steps=DECISION_STEPS, brain=None, messages=False):
+def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, run="test", save_every=10, decision_steps=DECISION_STEPS, brain=None, messages=False, ippo=False):
     """Train MAPPO: repeat collect -> score -> update, with logging & checkpoints.
 
     Args:
@@ -174,6 +174,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
         decision_steps: control steps each action is held for (5 = ~9.6 decisions per s)
         brain: None = B1 (actor -> drone actions), "spike" or "rate" = actor is the encoder of the fly brain
         messages: True = drones send each other 4 nums every decision (B1 only for now)
+        ippo: True = each drones critic sees only its own obs (IPPO); False = centralized critic on global state (MAPPO)
     """
     np.random.seed(seed)
     torch.manual_seed(seed)                     #same seed -> same network start + same sampling
@@ -189,7 +190,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
     else:                                                                               #B1: actor -> drone actions directly
         env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, messages=messages)
 
-    actor, critic = Actor(env.obs_dim, env.act_dim), Critic(env.state_dim)              #fresh (untrained) pilot + judge
+    actor, critic = Actor(env.obs_dim, env.act_dim), Critic(env.obs_dim if ippo else env.state_dim)     #IPPO critic: own obs; MAPPO critic: global state
     opt = torch.optim.Adam(list(actor.parameters()) + list(critic.parameters()), lr=lr) #Adam: tool that applies weight changes; lr = step size
 
     obs = env.reset()                                       #start the first episode
@@ -202,13 +203,14 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
             g["lr"] = lr * frac                             #shrink the update size as training goes on (stops late drops)
 
         #1. collect: fly with the current actor and record everything
-        data, obs, stats = collect(env, actor, critic, obs, steps)          #observation is kept so the next round continues mid-episode
+        data, obs, stats = collect(env, actor, critic, obs, steps, ippo)    #observation is kept so the next round continues mid-episode
         for k in recent:
             recent[k] = (recent[k] + stats[k])[-20:]                        #add newly finished episodes, keep only the latest 20
 
         #2. score: which actions were better/worse than expected
         with torch.no_grad():                                               #predicting, not learning
-            last_val = critic(torch.as_tensor(env.global_state(), dtype=torch.float32))     #value of where collecting stopped (for last steps score)
+            critic_in = obs if ippo else env.global_state()                 #same input the critic used in collect()
+            last_val = critic(torch.as_tensor(critic_in, dtype=torch.float32))  #value of where collecting stopped
         adv, ret = compute_gae(data, last_val)                              #advantages (actor) + target values (critic)
 
         #3. update: nudge actor + critic using this batch
@@ -240,7 +242,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
                         "config": {"drones": drones, "goals": goals, "seconds": seconds, "seed": seed,      #setup used
                                    "obs_dim": env.obs_dim, "act_dim": env.act_dim,                          #network sizes (evaluate.py rebuilds the actor)
                                    "state_dim": env.state_dim, "decision_steps": decision_steps,
-                                   "brain": brain, "messages": messages}},  #None = B1, "spike"/"rate" = brain run; messages on/off
+                                   "brain": brain, "messages": messages, "ippo": ippo}},    #None = B1, "spike"/"rate" = brain run; messages on/off
                        out / f"ckpt_{it:04d}.pt")                           #(ex: ckpt_0050.pt) (4 digits so files sort in order)
 
     writer.close()                                                          #finish writing the TensorBoard log
@@ -293,6 +295,7 @@ if __name__ == "__main__":
     parser.add_argument("--save_every", type=int, default=10)                       #checkpoint frequency
     parser.add_argument("--decision_steps", type=int, default=DECISION_STEPS)       #control steps per decision (5 = ~9.6 Hz)
     parser.add_argument("--brain", choices=["spike", "rate"], default=None)         #None = B1 MLP; spike/rate = fly brain
+    parser.add_argument("--ippo", action="store_true")                              #critic sees own obs only (coach check)
     args = parser.parse_args()
 
     if args.self_test:
