@@ -227,3 +227,4 @@ wandb/
 *.ckpt
 .vscode/
 data/
+results_vm/

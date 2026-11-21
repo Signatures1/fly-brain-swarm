@@ -54,3 +54,4 @@ After step 1 and all 3 git clones:
 - [Week 1: setup and speed test](docs/week1.md)
 - [Week 2: environment + baselines](docs/week2.md)
 - [Week 3: fly brain pipeline + first brain results](docs/week3.md)
+- [Week 4: message channel + communication study (B1)](docs/week4.md)
