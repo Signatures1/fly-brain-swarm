@@ -160,7 +160,7 @@ def ppo_update(actor, critic, opt, data, adv, ret, epochs=10, minibatch=256, cli
 
     return {"policy_loss": policy_loss.item(), "value_loss": value_loss.item(), "entropy": entropy.item(), "kl": kl}
 
-def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, run="test", save_every=10, decision_steps=DECISION_STEPS, brain=None, messages=False, ippo=False):
+def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, run="test", save_every=10, decision_steps=DECISION_STEPS, brain=None, messages=False, ippo=False, wiring="real"):
     """Train MAPPO: repeat collect -> score -> update, with logging & checkpoints.
 
     Args:
@@ -173,8 +173,9 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
         save_every: checkpoint every THIS many rounds
         decision_steps: control steps each action is held for (5 = ~9.6 decisions per s)
         brain: None = B1 (actor -> drone actions), "spike" or "rate" = actor is the encoder of the fly brain
-        messages: True = drones send each other 4 nums every decision (B1 only for now)
+        messages: True = drones send each other 4 nums every decision
         ippo: True = each drones critic sees only its own obs (IPPO); False = centralized critic on global state (MAPPO)
+        wiring: "real" or "shuffled" brain (random-wiring control)
     """
     np.random.seed(seed)
     torch.manual_seed(seed)                     #same seed -> same network start + same sampling
@@ -184,9 +185,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
     writer = SummaryWriter(out)                 #TensorBoard logger: writes learning curves into that folder
 
     if brain:                                                                           #actor = encoder (16 input rates) -> brain -> decoder
-        if messages:
-            raise SystemExit("brain + messages not added yet (week 5)")
-        env = BrainEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, model=brain)
+        env = BrainEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, model=brain, messages=messages, wiring=wiring)
     else:                                                                               #B1: actor -> drone actions directly
         env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, messages=messages)
 
@@ -242,7 +241,7 @@ def train(drones=1, goals=1, seconds=5, iters=50, steps=1024, lr=1e-4, seed=0, r
                         "config": {"drones": drones, "goals": goals, "seconds": seconds, "seed": seed,      #setup used
                                    "obs_dim": env.obs_dim, "act_dim": env.act_dim,                          #network sizes (evaluate.py rebuilds the actor)
                                    "state_dim": env.state_dim, "decision_steps": decision_steps,
-                                   "brain": brain, "messages": messages, "ippo": ippo}},    #None = B1, "spike"/"rate" = brain run; messages on/off
+                                   "brain": brain, "messages": messages, "ippo": ippo, "wiring": wiring}},  #None = B1, "spike"/"rate" = brain run; messages on/off
                        out / f"ckpt_{it:04d}.pt")                           #(ex: ckpt_0050.pt) (4 digits so files sort in order)
 
     writer.close()                                                          #finish writing the TensorBoard log
@@ -296,6 +295,7 @@ if __name__ == "__main__":
     parser.add_argument("--decision_steps", type=int, default=DECISION_STEPS)       #control steps per decision (5 = ~9.6 Hz)
     parser.add_argument("--brain", choices=["spike", "rate"], default=None)         #None = B1 MLP; spike/rate = fly brain
     parser.add_argument("--ippo", action="store_true")                              #critic sees own obs only (coach check)
+    parser.add_argument("--wiring", choices=["real", "shuffled"], default="real")   #brain wiring: real FlyWire or shuffled control
     args = parser.parse_args()
 
     if args.self_test:

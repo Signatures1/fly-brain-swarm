@@ -18,7 +18,7 @@ from train.networks import Actor
 #1000 so every policy is tested on the SAME layouts it has never seen
 EVAL_SEED = 1000            #layout seed for testing: never used in training (training uses 0, 1, 2, ...)
 
-def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decision_steps=DECISION_STEPS, brain=None, messages=False, drop_p=0.0):
+def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decision_steps=DECISION_STEPS, brain=None, messages=False, drop_p=0.0, wiring="real"):
     """Run a policy for many episodes & average the results.
 
     Args:
@@ -33,7 +33,7 @@ def evaluate(policy, drones, goals, seconds, episodes=100, seed=EVAL_SEED, decis
         dict: success rate, goals per episode, crash rate, avg time s, avg return
     """
     if brain:
-        env = BrainEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, model=brain)    #brain run (same layouts)
+        env = BrainEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, model=brain, messages=messages, drop_p=drop_p, wiring=wiring)    #brain run (same layouts)
     else:
         env = GoalEnv(n_drones=drones, n_goals=goals, episode_s=seconds, seed=seed, decision_steps=decision_steps, messages=messages, drop_p=drop_p)    #environment setup (same seed; same 100 layouts)
     
@@ -110,14 +110,16 @@ if __name__ == "__main__":
         decision_steps = cfg["decision_steps"]                              #same decision rate as training
         brain = args.brain or cfg.get("brain")                              #brain run: train on rate -> evaluate on spike
         messages = cfg.get("messages", False)                               #old checkpoints = no messages
+        wiring = cfg.get("wiring", "real")                                  #old checkpoints = real wiring
     else:
         policy = rule_policy                                                #B2 already takes (obs, ctrl_step_num)
         drones, goals = args.drones or 1, args.goals or 1                   #default for the rule: 1 drone, 1 goal
         decision_steps = DECISION_STEPS                                     #rule decides at the same rate as MAPPO
         brain = None                                                        #rule flies drones directly
         messages = False                                                    #rule doesnt send messages
+        wiring = "real"                                                     #rule has no brain
 
-    r = evaluate(policy, drones, goals, args.seconds, args.episodes, args.seed, decision_steps, brain, messages, args.drop_p)       #run the test
+    r = evaluate(policy, drones, goals, args.seconds, args.episodes, args.seed, decision_steps, brain, messages, args.drop_p, wiring)   #run the test
 
     #print a summary (same format as the B2 script)
     print(f"\n{args.policy} | {drones} drone(s), {goals} goal(s), {args.episodes} episodes, {args.seconds:.0f} s, seed {args.seed}, brain {brain}, messages {messages}, drop_p {args.drop_p}")

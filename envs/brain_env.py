@@ -16,8 +16,10 @@ sys.path.insert(0, str(ROOT / "scripts"))           #scripts/
 from lif_numpy import FlyBrainLIF                           #spiking brain (evaluation)
 from rate_brain import FlyBrainRate                         #rate brain (faster, training)
 from envs.goal_env import GoalEnv, CTRL_HZ, DECISION_STEPS
+from envs.goal_env import GoalEnv, CTRL_HZ, DECISION_STEPS, MSG_DIM
 
-FOLDER = ROOT / "data" / "subcircuits" / "io_n2000"         #subcircuit (build_subcircuit.py)
+FOLDERS = {"real": ROOT / "data" / "subcircuits" / "io_n2000",                  #real FlyWire wiring (build_subcircuit.py)
+           "shuffled": ROOT / "data" / "subcircuits" / "io_n2000_shuffled"}     #same neurons, connections sent to random targets (shuffle_wiring.py)
 NEURONS = ROOT / "configs" / "neurons.json"                 #chosen inputs/outputs (select_neurons.py)
 RATE_MAX = 200.0                                            #max input rate Hz (encoder action 1 -> 200 Hz, -1 -> 0 Hz)
 DN_SCALE = 20.0                                             #DN rate (Hz) that gives a ~0.76 action after tanh (placeholder decoder)
@@ -25,7 +27,7 @@ DN_SCALE = 20.0                                             #DN rate (Hz) that g
 class BrainEnv:
     """GoalEnv driven through the fly brain: encoder rates -> brain -> decoder -> drone action."""
 
-    def __init__(self, n_drones=1, n_goals=1, episode_s=20, seed=0, decision_steps=DECISION_STEPS, model="spike"):
+    def __init__(self, n_drones=1, n_goals=1, episode_s=20, seed=0, decision_steps=DECISION_STEPS, model="spike", messages=False, drop_p=0.0, wiring="real"):
         """Create the GoalEnv, one brain per drone, & the decoder.
 
         Args:
@@ -35,8 +37,11 @@ class BrainEnv:
             seed: random seed (layouts; brain noise uses seed + 2)
             decision_steps: control steps per decision (5 = ~104 ms of brain time)
             model: "spike" (FlyBrainLIF, dt 0.2) or "rate" (FlyBrainRate, dt 1)
+            messages: True = encoder also outputs a 4-value message (skips the brain, goes to GoalEnv message channel)
+            drop_p: chance each message is lost
+            wiring: "real" (FlyWire) or "shuffled" (random-wiring control)
         """
-        self.env = GoalEnv(n_drones=n_drones, n_goals=n_goals, episode_s=episode_s, seed=seed, decision_steps=decision_steps)   #drones + physics
+        self.env = GoalEnv(n_drones=n_drones, n_goals=n_goals, episode_s=episode_s, seed=seed, decision_steps=decision_steps, messages=messages, drop_p=drop_p)     #drones + physics (+ message channel)
         self.N = n_drones
         self.decision_ms = 1000.0 * decision_steps / CTRL_HZ        #brain time per decision (5 / 48 s = ~104.2 ms)
 
@@ -46,15 +51,20 @@ class BrainEnv:
         outputs = io["outputs"]["left"] + io["outputs"]["right"]    #32 output DN IDs (16 left, then 16 right)
 
         if model == "spike":
-            self.brain = FlyBrainLIF(FOLDER, n_brains=n_drones, dt=0.2, seed=seed + 2)      #dt 0.2 matches Brian2 (r 0.995)
+            self.brain = FlyBrainLIF(FOLDERS[wiring], n_brains=n_drones, dt=0.2, seed=seed + 2)     #dt 0.2 matches Brian2 (r 0.995)
         else:
-            self.brain = FlyBrainRate(FOLDER, n_brains=n_drones, dt=1.0)                    #no spikes, bigger step
+            self.brain = FlyBrainRate(FOLDERS[wiring], n_brains=n_drones, dt=1.0)                   #no spikes, bigger step
         self.brain.set_inputs(inputs)
         self.out_idx = np.array([self.brain.flyid2i[o] for o in outputs])                   #DNs as subcircuit indices
 
         self.n_in = len(inputs)                                     #16 encoder outputs per drone
         
-        dec_path = ROOT / "configs" / f"decoder_{model}.json"       #calibrated decoder (calibrate_decoder.py)
+        suffix = "" if wiring == "real" else f"_{wiring}"                       #shuffled brain has its own decoder
+        dec_path = ROOT / "configs" / f"decoder_{model}{suffix}.json"           #calibrated decoder (calibrate_decoder.py)
+
+        if wiring != "real" and not dec_path.exists():
+            raise SystemExit(f"missing {dec_path.name}: run calibrate_decoder.py --wiring {wiring} first")
+        
         if dec_path.exists():
             with open(dec_path) as f:
                 dec = json.load(f)
@@ -63,8 +73,9 @@ class BrainEnv:
             self.W, self.b = self.default_decoder(len(outputs))     #placeholder until calibrated
 
         #same sizes as GoalEnv, except the action = encoder output
-        self.obs_dim = self.env.obs_dim                             #20 (actor sees the same obs)
-        self.act_dim = self.n_in                                    #16 input rates per drone
+        self.obs_dim = self.env.obs_dim                             #20, or 25 with messages (actor sees the same obs)
+        self.messages = messages
+        self.act_dim = self.n_in + (MSG_DIM if messages else 0)     #16 input rates (+ 4 message values)
         self.state_dim = self.env.state_dim                         #critic sees the same global state
         self.decision_steps = decision_steps
 
@@ -129,13 +140,15 @@ class BrainEnv:
             "dn_hz" (n_drones, 32) & "drone_action" (n_drones, 3)
         """
         a = np.clip(np.asarray(enc_actions, dtype=float), -1, 1)        #same clip as GoalEnv
-        rates = (a + 1.0) / 2.0 * RATE_MAX                              #-1..1 -> 0..200 Hz
+        rates = (a[:, :self.n_in] + 1.0) / 2.0 * RATE_MAX               #first 16 -> 0..200 Hz brain inputs
 
         counts = self.brain.run(self.decision_ms, rates)                #spikes per neuron this decision, shape (n_drones, n)
         dn_hz = counts[:, self.out_idx] / (self.decision_ms / 1000.0)   #DN spikes -> Hz
         drone_action = self.decode(dn_hz)                               #DN rates -> [fwd, side, turn]
 
-        obs, reward, done, info = self.env.step(drone_action)           #fly it for decision_steps control steps
+        env_action = np.hstack([drone_action, a[:, self.n_in:]]) if self.messages else drone_action   #+ 4 message values (skip brain)
+        obs, reward, done, info = self.env.step(env_action)             #fly it for decision_steps control steps
+
         info["dn_hz"] = dn_hz
         info["drone_action"] = drone_action
 
