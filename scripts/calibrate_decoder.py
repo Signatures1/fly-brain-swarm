@@ -25,7 +25,7 @@ RATE_MAX = 200.0                                            #same input range (b
 DECISION_MS = 1000.0 * 5 / 48                               #brain time per decision (~104.2 ms, decision_steps 5)
 MIN_SD = 1.0                                                #DNs whose rate varies less than this (Hz) are treated as dead (weight 0)
 
-def collect(model, rounds, n_brains=8, seed=0):
+def collect(model, rounds, n_brains=8, seed=0, folder=FOLDER):
     """Run the brain with random input rates & record the DN rates of every decision.
 
     Args:
@@ -44,9 +44,9 @@ def collect(model, rounds, n_brains=8, seed=0):
     outputs = io["outputs"]["left"] + io["outputs"]["right"]        #32 output DN IDs
 
     if model == "spike":
-        brain = FlyBrainLIF(FOLDER, n_brains=n_brains, dt=0.2, seed=seed)   #same settings (brain_env.py)
+        brain = FlyBrainLIF(folder, n_brains=n_brains, dt=0.2, seed=seed)   #same settings (brain_env.py)
     else:
-        brain = FlyBrainRate(FOLDER, n_brains=n_brains, dt=1.0)     #rate brain, dt 1 ms (brain_env.py)
+        brain = FlyBrainRate(folder, n_brains=n_brains, dt=1.0)     #rate brain, dt 1 ms (brain_env.py)
 
     brain.set_inputs(inputs)                                        #16 input neurons the random rates drive
     out_idx = np.array([brain.flyid2i[o] for o in outputs])         #DNs as subcircuit indices
@@ -147,16 +147,20 @@ if __name__ == "__main__":
     parser.add_argument("--model", default="both", choices=["spike", "rate", "both"])
     parser.add_argument("--rounds", type=int, default=250)                  #decisions per brain (250 x 8 brains = 2000 samples)
     parser.add_argument("--match", action="store_true")                     #spike decoder fitted to copy decoder_rate.json (needs it first)
+    parser.add_argument("--wiring", default="real", choices=["real", "shuffled"])   #which brain to calibrate
     args = parser.parse_args()
+
+    folder = FOLDER if args.wiring == "real" else FOLDER.parent / "io_n2000_shuffled"   #real or random-wiring brain
+    suffix = "" if args.wiring == "real" else f"_{args.wiring}"                         #shuffled -> decoder_rate_shuffled.json
 
     if args.match:
         start = time.time()
-        with open(ROOT / "configs" / "decoder_rate.json") as f:
+        with open(ROOT / "configs" / f"decoder_rate{suffix}.json") as f:
             dec_r = json.load(f)
-        X_rate = collect("rate", args.rounds)                               #same seed -> same random inputs for both brains
-        X_spike = collect("spike", args.rounds)
+        X_rate = collect("rate", args.rounds, folder=folder)                            #same seed -> same random inputs for both brains
+        X_spike = collect("spike", args.rounds, folder=folder)
         W, b, info = fit_matched(X_spike, X_rate, np.array(dec_r["W"]), np.array(dec_r["b"]))
-        out = ROOT / "configs" / "decoder_spike.json"
+        out = ROOT / "configs" / f"decoder_spike{suffix}.json"
         with open(out, "w") as f:
             json.dump({"model": "spike",
                        "method": "least squares: spike DN rates -> rate decoder output (before tanh) on the same "
@@ -169,11 +173,11 @@ if __name__ == "__main__":
 
     for model in (["spike", "rate"] if args.model == "both" else [args.model]):
         start = time.time()
-        X = collect(model, args.rounds)
+        X = collect(model, args.rounds, folder=folder)
         W, b, info = fit_decoder(X)
         act = np.tanh(X @ W.T + b)                                          #decoded actions on the calibration data
 
-        out = ROOT / "configs" / f"decoder_{model}.json"
+        out = ROOT / "configs" / f"decoder_{model}{suffix}.json"
         with open(out, "w") as f:
             json.dump({"model": model,
                        "method": "z-score each DN, top 3 PCs of DN rates under random 0-200 Hz inputs; "
