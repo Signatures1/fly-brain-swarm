@@ -1,6 +1,6 @@
 # fly-brain-swarm
 
-COMP 4900I project: a fixed fruit-fly brain model (Shiu et al.) controls a small drone swarm. Each drone: learned encoder -> fixed brain -> fixed decoder (calibrated once), trained with MAPPO (CTDE). Drones share learned messages (4 values from the encoder; receivers get the average of arrived messages + how many arrived, with random message drops). The full communication + message-drop study is done first with the MAPPO + MLP baseline, then the brain is swapped in.
+COMP 4900I project: a fixed fruit-fly brain model (Shiu et al.) controls a small drone swarm. Each drone: learned encoder -> fixed brain -> fixed decoder (calibrated once), trained with MAPPO (CTDE). Drones share learned messages (4 values from the encoder; receivers get the average of arrived messages + how many arrived, with random message drops). The full communication + message-drop study is done first with the MAPPO + MLP baseline, then the brain is swapped in. A random-wiring brain (same neurons and connections, targets shuffled) tests whether the real fly wiring matters.
 
 ## Setup
 
@@ -41,13 +41,39 @@ After step 1 and all 3 git clones:
     pip install -e external/gym-pybullet-drones --no-deps
     pip install -r requirements.txt
 
+## Reproduce the main results
+
+All runs: 2 drones, 3 goals, 20 s episodes, steps 2048. Seeds 0, 1, 2. Replace `<s>` with the seed.
+
+    # B1 MLP (MAPPO), with / without messages; add --ippo for the IPPO critic
+    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 800 --steps 2048 --seed <s> --run 2d3g_msg_s<s> --messages --save_every 50
+    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 800 --steps 2048 --seed <s> --run 2d3g_nomsg_s<s> --save_every 50
+
+    # Fly brain (trained on the rate model), with / without messages
+    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 1000 --steps 2048 --seed <s> --brain rate --run 2d3g_brain_rate_s<s> --save_every 100
+    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 1000 --steps 2048 --seed <s> --brain rate --messages --run 2d3g_brain_msg_s<s> --save_every 100
+
+    # Random-wiring brain: build it + fit its decoders once, then train
+    python scripts/shuffle_wiring.py
+    python scripts/calibrate_decoder.py --model rate --wiring shuffled
+    python scripts/calibrate_decoder.py --match --wiring shuffled
+    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 1000 --steps 2048 --seed <s> --brain rate --wiring shuffled --run 2d3g_brain_shuf_s<s> --save_every 100
+
+    # Evaluate a checkpoint (100 episodes). Pick the best checkpoint on --seed 1000, re-test on --seed 2000.
+    # --brain spike tests a brain checkpoint on the spiking model; --drop_p 0..1 = lost-message test
+    python train/evaluate.py --policy mappo --ckpt results/mappo/<run>/ckpt_<iter>.pt --seed 1000
+    python train/evaluate.py --policy mappo --ckpt results/mappo/<run>/ckpt_<iter>.pt --seed 2000 --brain spike --drop_p 1
+    python train/evaluate.py --policy rule --drones 2 --goals 3 --seed 1000
+
+Timing: B1 ~4-5 h per run, brain ~45-63 h per run (1000 iters). Results are in the week docs below.
+
 ## Credits
 
 - Schlegel et al. (2024), Nature: FlyWire cell type annotations
 - Shiu et al. (2024), Nature: Drosophila brain model
 - Dorkenwald et al. (2024), Nature: FlyWire connectome
 - Panerati et al. (2021), IROS: gym-pybullet-drones
-- AI use: Claude (Anthropic) used for code walkthroughs (explaining & suggesting code part by part), reviewing code/results and feedback on my planning. In week 3 it also wrote some code and docs directly (decoder fix, week 3 draft), which I reviewed and edited.
+- AI use: Claude (Anthropic) used for code walkthroughs (explaining & suggesting code part by part), reviewing code/results and feedback on my planning. In weeks 3-5 it also wrote some code and docs directly (e.g. decoder fix, random-wiring scrip), which I reviewed and edited.
 
 ## Progress
 
@@ -55,3 +81,4 @@ After step 1 and all 3 git clones:
 - [Week 2: environment + baselines](docs/week2.md)
 - [Week 3: fly brain pipeline + first brain results](docs/week3.md)
 - [Week 4: message channel + communication study (B1)](docs/week4.md)
+- [Week 5: brain runs, brain + messages, random-wiring control](docs/week5.md)
