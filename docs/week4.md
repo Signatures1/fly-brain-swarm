@@ -114,6 +114,7 @@ Training curve (training stats, avg per 100 iters): 3%, 28%, 41%, 54%, 63%, 64%,
 - IPPO keeps shared actor & team reward, only change was what critic sees.
 - Brain runs stay on MAPPO: matches the pilot (seed 0).
 - Moved long runs to the SCS VM: slower per run (~1.3x) but runs 5-6 jobs at once.
+- Brain pilot: ckpt 900 kept over 700 (71% vs 72% on seed 1000, within noise); 900 was also tested on seed 2000 (71%).
 
 ## Notes / limitations
 

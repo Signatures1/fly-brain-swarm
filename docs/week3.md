@@ -75,7 +75,7 @@ Controllability (`control_test.py`: best inputs found per target action, re-test
 | forward+right | 0.01       | 0.33                          |
 | stop          | 0.09       | 0.42                          |
 
-Rate reaches every target; spike reaches forward and turns, with sideways noise ~0.4-0.5 (std) from spikes.
+Rate reaches every target; Spike only reaches forward well (0.06) and turn left roughly (0.21); turn right, the combos and stop are off (0.33-0.54), with sideways noise ~0.4-0.5 (std) from spikes.
 
 ### 1 drone, 1 goal
 
@@ -140,7 +140,7 @@ Training stats, same number of samples: steps 2048 at iters 301-400 averaged 77%
 - Checkpoints chosen on seed 1000 layouts, so slightly optimistic; seed 2000 numbers are reported as a check.
 - Spike is about the same as rate or a bit lower (82% vs 82% on seed 1000, 74% vs 83% on seed 2000).
 - The earlier 300-iter result (25% on rate, 25% on spike) transferred only by chance: that policy had barely learned, so the flipped sideways action didn't matter yet.
-- The rate model fires 2-4x faster than the spiking model (no reset after a spike) and silences weak DNs (no noise); the decoders are fit per model for this reason.
+- The rate model fires ~1.5-2x faster than the spiking model (2.68 vs 1.82 Hz overall, 39.3 vs 18.4 Hz DNs) (no reset after a spike) and silences weak DNs (no noise); the decoders are fit per model for this reason.
 - Only ~76 of the 2000 neurons fire with all inputs on; the inputs have strong direct wiring to the DNs (up to 425 synapses), so the path is short.
 - The inputs are mostly ocellar neurons (light level / horizon for flight stabilization), not goal or obstacle detectors; the encoder learns what to feed them.
 - The brain run was still slowly improving at 1000 iters.

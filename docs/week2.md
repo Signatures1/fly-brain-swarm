@@ -65,7 +65,7 @@ Week 2 results come from commit `c70ddd3` (18 obs, 4 actions, 48 Hz decisions). 
 
 - 1 drone, 1 goal (Toronto PC, i7-10700KF): ~6.3 s/iter (4096 steps), 500 iters in 53 min
 - 2 drones, 3 goals (Ottawa PC): ~13 s/iter, 1500 iters in 5 h 24 min
-- Both PCs give identical evaluation results for the same checkpoint (1d1g ckpt 500: 95% / 1% / 7.7 s on both; rule 35% vs 36%)
+- Both PCs give nearly identical results for the same checkpoint (1d1g ckpt 500: 95% / 1% / 7.7 s on both; rule 35% vs 36%)
 
 ## Decisions
 
@@ -86,14 +86,14 @@ Week 2 results come from commit `c70ddd3` (18 obs, 4 actions, 48 Hz decisions). 
 ## Notes / limitations
 
 - 2d3g checkpoint choice: ckpt 450 is the best of 8 checkpoints evaluated on seed-1000 layouts. Choosing on test layouts slightly biases the result, so ckpt 1500 is also reported.
-- 2d3g late instability: after ~450 iters, crashes rose to 24-36%. This is likely drone-drone collisions, but not confirmed (crash type isn't logged yet). Future 2-drone runs will stop at ~500-600 iters.
+- 2d3g late instability: after ~450 iters, crashes rose to 24-36%. This is likely drone-drone collisions, but not confirmed (crash type isn't logged yet). Future 2-drone runs will stop at ~500-600 iters. (Week 3: the new environment learns slower; B1 runs use 800 iters, best ckpts 600-800.)
 - One seed per setting so far: more seeds are needed for confidence intervals (protocol: 3-5).
-- Obstacles (cylinders) aren't in the environment yet.
+- Obstacles (cylinders) aren't in the environment yet (dropped later, see week 5).
 - No messages yet: B1 currently has no communication (messages are added to B1 in week 4, before the brain).
 
 ## Next
 
 The plan changed after the TA's proposal feedback (Nov 8), see the revised plan (`plan-after-proposal-feedback.md` in my course project notes):
-- Week 3: brain pipeline, no long training (validate the brain, rate model, decision rate + 3 actions, brain env, decoder calibration)
+- Week 3: brain pipeline, no long training (validate the brain, rate model, decision rate + 3 actions, brain env, decoder calibration) 
 - Week 4: communication + message drops with B1 (MAPPO + MLP)
 - Week 5: brain swapped in, ablations, seeds

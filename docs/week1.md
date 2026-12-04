@@ -23,13 +23,13 @@ Target: one 20 s episode with 2 drones in under ~60 s.
 | Physics only, 2 drones, 20 s, no GUI | ~1.5 s |
 | Full brain (127k neurons), Brian2, 1 s of brain | ~32.5 s |
 | Full brain, Brian2, 0.1 s of brain | ~10.5 s |
-| -> Brian2 full brain | ~8 s setup + ~24 s per brain-second (~16 min per episode) |
+| -> Brian2 full brain | ~8 s setup + ~24 s per brain-second (~16 min per episode with 2 brains, one per drone) |
 | NumPy LIF, 1000 neurons | 42.8 s per episode |
 | NumPy LIF, 2000 neurons | 46.7 s per episode |
 | NumPy LIF, 5000 neurons | 61.4 s per episode |
 
 ## Decisions
-- Full brain is ~17x too slow for RL -> use a subcircuit (backup plan from the proposal).
+- Full brain is ~16x too slow for RL -> use a subcircuit (backup plan from the proposal).
 - Brian2 has large overhead per `run()` call, and the drone loop needs 960 calls per
   episode -> wrote a NumPy LIF with the same equations instead.
 - Use ~2000 neurons: fits the 60 s budget with room for physics and RL.
