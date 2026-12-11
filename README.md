@@ -43,29 +43,64 @@ After step 1 and all 3 git clones:
 
 ## Reproduce the main results
 
-All runs: 2 drones, 3 goals, 20 s episodes, steps 2048. Seeds 0, 1, 2. Replace `<s>` with the seed.
+All commands run from the repo root inside the `flyswarm` env. Use `python -m` for `train/` (it imports `envs/` and `baselines/` from the repo root). All runs: 2 drones, 3 goals, 20 s episodes, steps 2048. Seeds 0, 1, 2. Replace `<s>` with the seed.
 
     # B1 MLP (MAPPO), with / without messages; add --ippo for the IPPO critic
-    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 800 --steps 2048 --seed <s> --run 2d3g_msg_s<s> --messages --save_every 50
-    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 800 --steps 2048 --seed <s> --run 2d3g_nomsg_s<s> --save_every 50
+    python -m train.mappo --drones 2 --goals 3 --seconds 20 --iters 800 --steps 2048 --seed <s> --run 2d3g_msg_s<s> --messages --save_every 50
+    python -m train.mappo --drones 2 --goals 3 --seconds 20 --iters 800 --steps 2048 --seed <s> --run 2d3g_nomsg_s<s> --save_every 50
 
     # Fly brain (trained on the rate model), with / without messages
-    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 1000 --steps 2048 --seed <s> --brain rate --run 2d3g_brain_rate_s<s> --save_every 100
-    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 1000 --steps 2048 --seed <s> --brain rate --messages --run 2d3g_brain_msg_s<s> --save_every 100
+    python -m train.mappo --drones 2 --goals 3 --seconds 20 --iters 1000 --steps 2048 --seed <s> --brain rate --run 2d3g_brain_rate_s<s> --save_every 100
+    python -m train.mappo --drones 2 --goals 3 --seconds 20 --iters 1000 --steps 2048 --seed <s> --brain rate --messages --run 2d3g_brain_msg_s<s> --save_every 100
 
     # Random-wiring brain: build it + fit its decoders once, then train
     python scripts/shuffle_wiring.py
     python scripts/calibrate_decoder.py --model rate --wiring shuffled
     python scripts/calibrate_decoder.py --match --wiring shuffled
-    python train/mappo.py --drones 2 --goals 3 --seconds 20 --iters 1000 --steps 2048 --seed <s> --brain rate --wiring shuffled --run 2d3g_brain_shuf_s<s> --save_every 100
+    python -m train.mappo --drones 2 --goals 3 --seconds 20 --iters 1000 --steps 2048 --seed <s> --brain rate --wiring shuffled --run 2d3g_brain_shuf_s<s> --save_every 100
 
     # Evaluate a checkpoint (100 episodes). Pick the best checkpoint on --seed 1000, re-test on --seed 2000.
     # --brain spike tests a brain checkpoint on the spiking model; --drop_p 0..1 = lost-message test
-    python train/evaluate.py --policy mappo --ckpt results/mappo/<run>/ckpt_<iter>.pt --seed 1000
-    python train/evaluate.py --policy mappo --ckpt results/mappo/<run>/ckpt_<iter>.pt --seed 2000 --brain spike --drop_p 1
-    python train/evaluate.py --policy rule --drones 2 --goals 3 --seed 1000
+    python -m train.evaluate --policy mappo --ckpt results/mappo/<run>/ckpt_<iter>.pt --seed 1000
+    python -m train.evaluate --policy mappo --ckpt results/mappo/<run>/ckpt_<iter>.pt --seed 2000 --brain spike --drop_p 1
+    python -m train.evaluate --policy rule --drones 2 --goals 3 --seed 1000
 
 Timing: B1 ~4-5 h per run, brain ~45-63 h per run (1000 iters). Results are in the week docs below.
+
+## Demo
+
+    python demo/fly_brain_demo.py
+
+About 1 minute, one PyBullet window, the same unseen layout (test seed 1000) each time:
+
+1. Real fly brain, rate model (what the encoder was trained on): collects all 3 goals.
+2. Same trained encoder on the real spiking brain (never trained on): still collects all 3.
+3. Random-wiring brain on spikes: collects 2 of 3 goals, then runs out of time.
+
+The circuit, neuron IDs, decoders and the two trained encoders are embedded in the file, so it needs no `data/`, `results/` or checkpoints (and no torch). It still needs gym-pybullet-drones and the packages in `requirements.txt`.
+
+## Report to code
+
+Where each part of the R&D report lives in this repo.
+
+| Report section | What | Code |
+|---|---|---|
+| 3.2 Environment | Arena, goals, sensors, reward, crashes, critic global state | `envs/goal_env.py` (`_reward_and_done`, `global_state`) |
+| 3.3 Fly brain | Pick the 16 inputs and 32 outputs | `scripts/select_neurons.py` -> `configs/neurons.json` |
+| 3.3 Fly brain | Build the 2,000-neuron subcircuit | `scripts/build_subcircuit.py` |
+| 3.3 Fly brain | Spiking (LIF) brain and rate brain | `scripts/lif_numpy.py`, `scripts/rate_brain.py` |
+| 3.3 Fly brain | Checks: vs Brian2, input response, speed | `scripts/validate_lif.py`, `scripts/spike_test.py`, `scripts/brain_speedtest.py` |
+| 3.3 Decoder | PCA decoder; spike decoder copies rate decoder (`--match`) | `scripts/calibrate_decoder.py` -> `configs/decoder_*.json` |
+| 3.3 Decoder | 6-action controllability check | `scripts/control_test.py` |
+| 3.4 Messages | Message channel (drop chance p, one-decision delay, average + count) | `envs/goal_env.py` (`_send`) |
+| 3.5 Learning | Encoder -> brain -> decoder -> drone, one decision | `envs/brain_env.py` (`step`) |
+| 3.5 Learning | MAPPO / IPPO training (`--brain`, `--messages`, `--ippo`, `--wiring`, `--seed`) | `train/mappo.py` |
+| 3.5 Learning | Actor and critic networks | `train/networks.py` |
+| 3.6 Baselines | B2 hand-written rule | `baselines/pid_rule.py` |
+| 4 Experiments | Evaluation, lost-message test (`--drop_p`), crash types | `train/evaluate.py` |
+| 4.2 RQ4 | Random-wiring brain | `scripts/shuffle_wiring.py` |
+| 4.3 Process | Week-by-week log, results tables and decisions | `docs/week1.md` to `docs/week5.md` |
+| Demo | Self-contained 3-part demo (data embedded) | `demo/fly_brain_demo.py` |
 
 ## Credits
 
